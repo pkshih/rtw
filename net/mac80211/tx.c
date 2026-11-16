@@ -7148,12 +7148,18 @@ int ieee80211_tx_control_port(struct wiphy *wiphy, struct net_device *dev,
 
 	skb_set_queue_mapping(skb, ieee80211_select_queue(sdata, sta, skb));
 
-	/*
-	 * for MLO STA, the SA should be the AP MLD address, but
-	 * the link ID has been selected already
-	 */
-	if (sta && sta->sta.mlo)
+	/* The SA must match the TA that ieee80211_build_hdr() will use. */
+	if (sta && sdata->vif.type == NL80211_IFTYPE_AP) {
+		err = ieee80211_ap_tx_addr_get(sdata, sta, ehdr->h_source,
+					       NULL);
+		if (err) {
+			dev_kfree_skb(skb);
+			rcu_read_unlock();
+			return err;
+		}
+	} else if (sta && sta->sta.mlo) {
 		memcpy(ehdr->h_source, sdata->vif.addr, ETH_ALEN);
+	}
 
 	info = IEEE80211_SKB_CB(skb);
 	memset(info, 0, sizeof(*info));
@@ -7170,7 +7176,8 @@ int ieee80211_tx_control_port(struct wiphy *wiphy, struct net_device *dev,
 		return PTR_ERR(skb);
 	}
 
-	if (link_id != u32_get_bits(info->control.flags,
+	if (link_id != IEEE80211_LINK_UNSPECIFIED &&
+	    link_id != u32_get_bits(info->control.flags,
 				    IEEE80211_TX_CTRL_MLO_LINK)) {
 		ieee80211_free_txskb(&local->hw, skb);
 		rcu_read_unlock();
