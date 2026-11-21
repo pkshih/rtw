@@ -166,9 +166,15 @@ static int rtw_ops_add_interface(struct ieee80211_hw *hw,
 	rtwvif->scan_req = NULL;
 	memset(&rtwvif->bfee, 0, sizeof(struct rtw_bfee));
 	rtw_txq_init(rtwdev, vif->txq);
-	INIT_LIST_HEAD(&rtwvif->rsvd_page_list);
 
 	mutex_lock(&rtwdev->mutex);
+
+	if (rtwvif->rsvd_page_inited) {
+		rtw_remove_rsvd_page(rtwdev, rtwvif);
+	} else {
+		INIT_LIST_HEAD(&rtwvif->rsvd_page_list);
+		rtwvif->rsvd_page_inited = true;
+	}
 
 	rtwvif->mac_id = rtw_acquire_macid(rtwdev);
 	if (rtwvif->mac_id >= RTW_MAX_MAC_ID_NUM) {
