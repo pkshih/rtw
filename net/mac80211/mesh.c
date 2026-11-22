@@ -1695,6 +1695,12 @@ void ieee80211_mesh_rx_queued_mgmt(struct ieee80211_sub_if_data *sdata,
 		return;
 
 	rx_status = IEEE80211_SKB_RXCB(skb);
+
+	/* a mesh only peers on its own channel, not via other radios */
+	if (rx_status->freq !=
+	    sdata->vif.bss_conf.chanreq.oper.chan->center_freq)
+		return;
+
 	mgmt = (struct ieee80211_mgmt *) skb->data;
 	stype = le16_to_cpu(mgmt->frame_control) & IEEE80211_FCTL_STYPE;
 
