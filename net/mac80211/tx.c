@@ -2544,7 +2544,7 @@ bool ieee80211_parse_tx_radiotap(struct sk_buff *skb,
 			info->control.flags &= ~IEEE80211_TX_CTRL_RATE_INJECT;
 
 		info->control.rates[0].flags = rate_flags;
-		info->control.rates[0].count = min_t(u8, rate_retries + 1,
+		info->control.rates[0].count = min_t(u16, rate_retries + 1,
 						     local->hw.max_rate_tries);
 	}
 
