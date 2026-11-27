@@ -635,6 +635,7 @@ __sta_info_alloc(struct ieee80211_sub_if_data *sdata,
 		 const u8 *addr, int link_id, const u8 *link_addr,
 		 gfp_t gfp)
 {
+	struct ieee80211_sub_if_data *txq_sdata = sdata;
 	struct ieee80211_local *local = sdata->local;
 	struct ieee80211_hw *hw = &local->hw;
 	struct sta_info *sta;
@@ -726,10 +727,14 @@ __sta_info_alloc(struct ieee80211_sub_if_data *sdata,
 	if (!txq_data)
 		goto free;
 
+	if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN)
+		txq_sdata = container_of(sdata->bss, struct ieee80211_sub_if_data,
+					 u.ap);
+
 	for (i = 0; i < ARRAY_SIZE(sta->sta.txq); i++) {
 		struct txq_info *txq = txq_data + i * size;
 
-		ieee80211_txq_init(sdata, sta, txq, i);
+		ieee80211_txq_init(txq_sdata, sta, txq, i);
 	}
 
 	if (sta_prepare_rate_control(local, sta, gfp))
