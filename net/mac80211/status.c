@@ -374,7 +374,8 @@ ieee80211_add_tx_radiotap_header(struct ieee80211_local *local,
 
 	/* IEEE80211_RADIOTAP_TX_FLAGS */
 	txflags = 0;
-	if (!(info->flags & IEEE80211_TX_STAT_ACK) &&
+	if (!(info->flags & (IEEE80211_TX_STAT_ACK |
+			     IEEE80211_TX_STAT_NOACK_TRANSMITTED)) &&
 	    !is_multicast_ether_addr(hdr->addr1))
 		txflags |= IEEE80211_RADIOTAP_F_TX_FAIL;
 
