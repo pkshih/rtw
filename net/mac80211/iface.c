@@ -545,9 +545,6 @@ static void ieee80211_do_stop(struct ieee80211_sub_if_data *sdata, bool going_do
 	case NL80211_IFTYPE_MONITOR:
 		list_del_rcu(&sdata->u.mntr.list);
 		break;
-	case NL80211_IFTYPE_AP_VLAN:
-		ieee80211_apvlan_link_clear(sdata);
-		break;
 	default:
 		break;
 	}
@@ -570,6 +567,9 @@ static void ieee80211_do_stop(struct ieee80211_sub_if_data *sdata, bool going_do
 	WARN_ON_ONCE(sdata->vif.type != NL80211_IFTYPE_AP_VLAN &&
 		     sdata->vif.type != NL80211_IFTYPE_NAN &&
 		     sdata->vif.type != NL80211_IFTYPE_NAN_DATA && flushed > 0);
+
+	if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN)
+		ieee80211_apvlan_link_clear(sdata);
 
 	/* don't count this interface for allmulti while it is down */
 	if (sdata->flags & IEEE80211_SDATA_ALLMULTI)
