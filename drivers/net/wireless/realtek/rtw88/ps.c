@@ -36,6 +36,7 @@ int rtw_enter_ips(struct rtw_dev *rtwdev)
 
 	return 0;
 }
+EXPORT_SYMBOL(rtw_enter_ips);
 
 static void rtw_restore_port_cfg_iter(void *data, struct ieee80211_vif *vif)
 {
