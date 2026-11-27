@@ -281,10 +281,17 @@ static inline void wdev_hold(struct wireless_dev *wdev)
 
 static inline void wdev_put(struct wireless_dev *wdev)
 {
-	if (wdev->netdev)
+	if (wdev->netdev) {
 		dev_put(wdev->netdev);
-	else if (refcount_dec_and_test(&wdev->refcnt))
+	} else if (refcount_dec_and_test(&wdev->refcnt)) {
+		/*
+		 * wake_up_var() needs a full barrier between the store and its
+		 * waitqueue check; refcount_dec_and_test() only orders the
+		 * accesses around the decrement.
+		 */
+		smp_mb__after_atomic();
 		wake_up_var(&wdev->refcnt);
+	}
 }
 
 static inline bool cfg80211_has_monitors_only(struct cfg80211_registered_device *rdev)
