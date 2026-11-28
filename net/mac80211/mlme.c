@@ -272,8 +272,11 @@ ieee80211_determine_ap_chan_uhr(struct ieee80211_sub_if_data *sdata,
 	}
 
 	/* frames other than beacons carry UHR capability too */
-	if (!beacon && !elems->uhr_cap)
+	if (!beacon && !elems->uhr_cap) {
+		sdata_info(sdata,
+			   "AP UHR capabilities missing or invalid, drop UHR\n");
 		return false;
+	}
 
 	uhr_cap = ieee80211_get_uhr_iftype_cap_vif(sband, &sdata->vif);
 	/* can't happen since we must have UHR to parse the elems */
@@ -608,8 +611,16 @@ ieee80211_determine_ap_chan(struct ieee80211_sub_if_data *sdata,
 	}
 
 check_uhr:
-	if (conn->mode < IEEE80211_CONN_MODE_UHR || !uhr_oper || !elems->ml_basic)
+	if (conn->mode < IEEE80211_CONN_MODE_UHR || !elems->ml_basic)
 		return IEEE80211_CONN_MODE_EHT;
+
+	if (!uhr_oper) {
+		/* the AP did include UHR elements, but they were invalid */
+		if (elems->unrestricted_ap_mode >= IEEE80211_CONN_MODE_UHR)
+			sdata_info(sdata,
+				   "AP UHR operation missing or invalid, drop UHR\n");
+		return IEEE80211_CONN_MODE_EHT;
+	}
 
 	/* if UHR parameter update is invalid, ignore UHR entirely */
 	if (elems->parse_error & IEEE80211_PARSE_ERR_INVALID_UHR_PARAM_UPD) {
