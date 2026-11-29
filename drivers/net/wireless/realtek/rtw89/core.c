@@ -1144,6 +1144,7 @@ static u16 rtw89_core_get_data_rate(struct rtw89_dev *rtwdev,
 	enum rtw89_chanctx_idx idx = rtwvif_link->chanctx_idx;
 	const struct rtw89_chan *chan = rtw89_chan_get(rtwdev, idx);
 	struct ieee80211_link_sta *link_sta;
+	enum nl80211_band band;
 	u16 lowest_rate;
 	u16 rate;
 
@@ -1163,12 +1164,13 @@ static u16 rtw89_core_get_data_rate(struct rtw89_dev *rtwdev,
 	rcu_read_lock();
 
 	link_sta = rtw89_sta_rcu_dereference_link(rtwsta_link, false);
-	if (!link_sta->supp_rates[chan->band_type]) {
+	band = rtw89_hw_to_nl80211_band(chan->band_type);
+	if (!link_sta->supp_rates[band]) {
 		rate = lowest_rate;
 		goto out;
 	}
 
-	rate = __ffs(link_sta->supp_rates[chan->band_type]) + lowest_rate;
+	rate = __ffs(link_sta->supp_rates[band]) + lowest_rate;
 
 out:
 	rcu_read_unlock();
