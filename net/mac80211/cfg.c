@@ -12,6 +12,7 @@
 #include <linux/nl80211.h>
 #include <linux/rtnetlink.h>
 #include <linux/slab.h>
+#include <linux/util_macros.h>
 #include <net/net_namespace.h>
 #include <linux/rcupdate.h>
 #include <linux/fips.h>
@@ -4561,6 +4562,17 @@ static void ieee80211_end_cac(struct wiphy *wiphy,
 	}
 }
 
+static const void *
+ieee80211_beacon_dup_tail_elem(const struct cfg80211_beacon_data *beacon,
+			       const struct cfg80211_beacon_data *new_beacon,
+			       const void *elem)
+{
+	const u8 *pos = elem;
+
+	/* nl80211 guarantees it is a valid offset into the source tail */
+	return PTR_IF(pos, new_beacon->tail + (pos - beacon->tail));
+}
+
 static struct cfg80211_beacon_data *
 cfg80211_beacon_dup(struct cfg80211_beacon_data *beacon)
 {
@@ -4614,6 +4626,19 @@ cfg80211_beacon_dup(struct cfg80211_beacon_data *beacon)
 		new_beacon->tail = pos;
 		memcpy(pos, beacon->tail, beacon->tail_len);
 		pos += beacon->tail_len;
+
+		new_beacon->ht_oper =
+			ieee80211_beacon_dup_tail_elem(beacon, new_beacon,
+						       beacon->ht_oper);
+		new_beacon->vht_oper =
+			ieee80211_beacon_dup_tail_elem(beacon, new_beacon,
+						       beacon->vht_oper);
+		new_beacon->he_oper =
+			ieee80211_beacon_dup_tail_elem(beacon, new_beacon,
+						       beacon->he_oper);
+		new_beacon->eht_oper =
+			ieee80211_beacon_dup_tail_elem(beacon, new_beacon,
+						       beacon->eht_oper);
 	}
 	if (beacon->beacon_ies_len) {
 		new_beacon->beacon_ies_len = beacon->beacon_ies_len;
