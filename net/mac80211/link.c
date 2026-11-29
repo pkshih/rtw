@@ -14,8 +14,6 @@
 
 static void ieee80211_update_apvlan_links(struct ieee80211_sub_if_data *sdata)
 {
-	unsigned long rem = ~sdata->vif.valid_links &
-				    GENMASK(IEEE80211_MLD_MAX_NUM_LINKS - 1, 0);
 	struct ieee80211_local *local = sdata->local;
 	unsigned long add = sdata->vif.valid_links;
 	struct wiphy *wiphy = local->hw.wiphy;
@@ -24,6 +22,7 @@ static void ieee80211_update_apvlan_links(struct ieee80211_sub_if_data *sdata)
 	struct sta_info *sta;
 
 	list_for_each_entry(vlan, &sdata->u.ap.vlans, u.vlan.list) {
+		unsigned long links;
 		int link_id;
 
 		if (vlan->wdev.use_4addr) {
@@ -36,45 +35,40 @@ static void ieee80211_update_apvlan_links(struct ieee80211_sub_if_data *sdata)
 		if (add == vlan->vif.valid_links)
 			continue;
 
-		for_each_set_bit(link_id, &add, IEEE80211_MLD_MAX_NUM_LINKS) {
-			vlan->wdev.valid_links |= BIT(link_id);
-			ether_addr_copy(vlan->wdev.links[link_id].addr,
-					sdata->wdev.links[link_id].addr);
-		}
+		ieee80211_apvlan_link_setup(vlan, add);
 
-		for_each_set_bit(link_id, &rem, IEEE80211_MLD_MAX_NUM_LINKS) {
-			vlan->wdev.valid_links &= ~BIT(link_id);
-			eth_zero_addr(vlan->wdev.links[link_id].addr);
-		}
-
-		ieee80211_vif_set_links(vlan, add, 0);
-
-		for_each_set_bit(link_id, &add, IEEE80211_MLD_MAX_NUM_LINKS) {
+		links = vlan->vif.valid_links;
+		for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
 			link = sdata_dereference(vlan->link[link_id], vlan);
 			ieee80211_link_vlan_copy_chanctx(link);
 		}
 	}
 }
 
-void ieee80211_apvlan_link_setup(struct ieee80211_sub_if_data *sdata)
+int ieee80211_apvlan_link_setup(struct ieee80211_sub_if_data *vlan, u16 links)
 {
-	struct ieee80211_sub_if_data *ap_bss = container_of(sdata->bss,
-					    struct ieee80211_sub_if_data, u.ap);
-	u16 new_links = ap_bss->vif.valid_links;
-	unsigned long add;
-	int link_id;
+	struct ieee80211_sub_if_data *ap = container_of(vlan->bss,
+					struct ieee80211_sub_if_data, u.ap);
+	u16 orig_links = vlan->wdev.valid_links;
+	unsigned long add = links & ~orig_links;
+	unsigned long rem = orig_links & ~links;
+	int link_id, ret;
 
-	if (!ap_bss->vif.valid_links)
-		return;
+	vlan->wdev.valid_links = links;
+	for_each_set_bit(link_id, &add, IEEE80211_MLD_MAX_NUM_LINKS)
+		ether_addr_copy(vlan->wdev.links[link_id].addr,
+				ap->wdev.links[link_id].addr);
 
-	add = new_links;
-	for_each_set_bit(link_id, &add, IEEE80211_MLD_MAX_NUM_LINKS) {
-		sdata->wdev.valid_links |= BIT(link_id);
-		ether_addr_copy(sdata->wdev.links[link_id].addr,
-				ap_bss->wdev.links[link_id].addr);
+	ret = ieee80211_vif_set_links(vlan, links, 0);
+	if (ret) {
+		vlan->wdev.valid_links = orig_links;
+		return ret;
 	}
 
-	ieee80211_vif_set_links(sdata, new_links, 0);
+	for_each_set_bit(link_id, &rem, IEEE80211_MLD_MAX_NUM_LINKS)
+		eth_zero_addr(vlan->wdev.links[link_id].addr);
+
+	return 0;
 }
 
 void ieee80211_apvlan_link_clear(struct ieee80211_sub_if_data *sdata)

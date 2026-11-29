@@ -2309,7 +2309,7 @@ static inline void ieee80211_vif_clear_links(struct ieee80211_sub_if_data *sdata
 	ieee80211_vif_set_links(sdata, 0, 0);
 }
 
-void ieee80211_apvlan_link_setup(struct ieee80211_sub_if_data *sdata);
+int ieee80211_apvlan_link_setup(struct ieee80211_sub_if_data *vlan, u16 links);
 void ieee80211_apvlan_link_clear(struct ieee80211_sub_if_data *sdata);
 
 /* tx handling */

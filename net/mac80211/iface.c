@@ -1443,10 +1443,12 @@ int ieee80211_do_open(struct wireless_dev *wdev, bool coming_up)
 		       sizeof(sdata->vif.hw_queue));
 		sdata->vif.bss_conf.chanreq = master->vif.bss_conf.chanreq;
 
+		res = ieee80211_apvlan_link_setup(sdata, master->vif.valid_links);
+		if (res)
+			goto err_stop;
+
 		sdata->crypto_tx_tailroom_needed_cnt +=
 			master->crypto_tx_tailroom_needed_cnt;
-
-		ieee80211_apvlan_link_setup(sdata);
 
 		break;
 		}
