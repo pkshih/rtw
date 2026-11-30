@@ -168,7 +168,7 @@ static int __cfg80211_switch_netns(struct cfg80211_registered_device *rdev,
 				   struct net *net, bool force)
 {
 	struct net *old_net = wiphy_net(&rdev->wiphy);
-	struct wireless_dev *wdev, *tmp;
+	struct wireless_dev *wdev, *tmp, *stop;
 	int err = 0;
 
 	/* make the whole switch atomic for cfg80211_mutex holders, e.g. dumps */
@@ -218,16 +218,20 @@ static int __cfg80211_switch_netns(struct cfg80211_registered_device *rdev,
 	if (!err || force)
 		return err;
 
-	/* set to the last one to undo all of them */
+	/* use the list head as the undo boundary */
 	wdev = list_entry(&rdev->wiphy.wdev_list, typeof(*wdev), list);
 undo:
 	/*
-	 * Move back everything, if this fails again (allocation failures)
-	 * then things get stuck in different network namespaces.
+	 * Move back previously moved interfaces. Moving a netdev reinserts
+	 * its wdev at the list head, so cache the next entry before moving it.
+	 * If undo fails, interfaces may remain in different namespaces.
 	 */
-	list_for_each_entry_continue_reverse(wdev, &rdev->wiphy.wdev_list,
-					     list)
+	stop = wdev;
+	list_for_each_entry_safe(wdev, tmp, &rdev->wiphy.wdev_list, list) {
+		if (wdev == stop)
+			break;
 		WARN_ON(cfg80211_switch_wdev_netns(wdev, old_net));
+	}
 
 	return err;
 }
