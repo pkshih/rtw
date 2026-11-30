@@ -1416,6 +1416,8 @@ static void rtw89_ops_change_chanctx(struct ieee80211_hw *hw,
 
 	lockdep_assert_wiphy(hw->wiphy);
 
+	rtw89_leave_ps_mode(rtwdev);
+
 	rtw89_chanctx_ops_change(rtwdev, ctx, changed);
 }
 
@@ -1480,6 +1482,8 @@ int rtw89_ops_switch_vif_chanctx(struct ieee80211_hw *hw,
 	int i;
 
 	lockdep_assert_wiphy(hw->wiphy);
+
+	rtw89_leave_ps_mode(rtwdev);
 
 	switch (mode) {
 	case CHANCTX_SWMODE_REASSIGN_VIF:
