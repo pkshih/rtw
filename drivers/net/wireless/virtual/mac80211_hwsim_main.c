@@ -3499,12 +3499,16 @@ static int mac80211_hwsim_switch_vif_chanctx(struct ieee80211_hw *hw,
 			break;
 		case CHANCTX_SWMODE_SWAP_CONTEXTS:
 			hwsim_set_chanctx_magic(vifs[i].new_ctx);
-			hwsim_clear_chanctx_magic(vifs[i].old_ctx);
 			break;
 		default:
 			WARN(1, "Invalid mode %d\n", mode);
 		}
 	}
+
+	if (mode == CHANCTX_SWMODE_SWAP_CONTEXTS)
+		for (i = 0; i < n_vifs; i++)
+			hwsim_clear_chanctx_magic(vifs[i].old_ctx);
+
 	return 0;
 }
 
