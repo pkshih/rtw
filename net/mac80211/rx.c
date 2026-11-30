@@ -3061,7 +3061,8 @@ ieee80211_rx_mesh_data(struct ieee80211_sub_if_data *sdata, struct sta_info *sta
 
 	skb_reset_mac_header(fwd_skb);
 	hdrlen += mesh_hdrlen;
-	if (ieee80211_get_8023_tunnel_proto(fwd_skb->data + hdrlen,
+	if (skb_headlen(fwd_skb) >= hdrlen + 8 &&
+	    ieee80211_get_8023_tunnel_proto(fwd_skb->data + hdrlen,
 					    &fwd_skb->protocol))
 		hdrlen += ETH_ALEN;
 	else
