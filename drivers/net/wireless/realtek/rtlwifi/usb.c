@@ -616,6 +616,8 @@ static int _rtl_usb_receive(struct ieee80211_hw *hw)
 		err = usb_submit_urb(urb, GFP_KERNEL);
 		if (err) {
 			usb_unanchor_urb(urb);
+			usb_free_coherent(urb->dev, urb->transfer_buffer_length,
+					  urb->transfer_buffer, urb->transfer_dma);
 			usb_free_urb(urb);
 			goto err_out;
 		}
