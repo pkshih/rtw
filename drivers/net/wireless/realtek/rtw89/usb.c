@@ -1293,6 +1293,7 @@ int rtw89_usb_probe(struct usb_interface *intf,
 	return 0;
 
 err_core_deinit:
+	rtw89_usb_cancel_tx_bufs(rtwusb);
 	rtw89_core_deinit(rtwdev);
 err_deinit_rx:
 	rtw89_usb_deinit_rx(rtwdev);
