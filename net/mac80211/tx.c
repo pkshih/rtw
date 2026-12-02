@@ -2326,6 +2326,23 @@ ieee80211_vht_tx_rate_supported(const struct ieee80211_sta_vht_cap *vht_cap,
 	}
 }
 
+/*
+ * Some VHT MCS, NSS and bandwidth combinations are not valid, as Ndbps / Nes
+ * is not an integer for them, see also minstrel_get_valid_vht_rates()
+ */
+static bool ieee80211_vht_mcs_valid(u16 rate_flags, u8 mcs, u8 nss)
+{
+	if (rate_flags & IEEE80211_TX_RC_160_MHZ_WIDTH)
+		return !(mcs == 9 && nss == 3);
+	if (rate_flags & IEEE80211_TX_RC_80_MHZ_WIDTH)
+		return !(mcs == 6 && (nss == 3 || nss == 7)) &&
+		       !(mcs == 9 && nss == 6);
+	if (rate_flags & IEEE80211_TX_RC_40_MHZ_WIDTH)
+		return true;
+
+	return mcs != 9 || nss == 3 || nss == 6;
+}
+
 bool ieee80211_parse_tx_radiotap(struct sk_buff *skb,
 				 struct net_device *dev,
 				 const struct cfg80211_chan_def *chandef,
@@ -2533,7 +2550,8 @@ bool ieee80211_parse_tx_radiotap(struct sk_buff *skb,
 
 			if (sband &&
 			    ieee80211_vht_tx_rate_supported(&sband->vht_cap,
-							    vht_mcs, vht_nss))
+							    vht_mcs, vht_nss) &&
+			    ieee80211_vht_mcs_valid(rate_flags, vht_mcs, vht_nss))
 				ieee80211_rate_set_vht(info->control.rates,
 						       vht_mcs, vht_nss);
 		} else if (sband) {
