@@ -4233,6 +4233,11 @@ static int mac80211_hwsim_parse_pmsr_result(struct nlattr *peer,
 			return ret;
 	}
 
+	if (result->type != NL80211_PMSR_TYPE_FTM) {
+		NL_SET_ERR_MSG_ATTR(info->extack, peer, "Missing FTM pmsr result");
+		return -EINVAL;
+	}
+
 	return 0;
 };
 
