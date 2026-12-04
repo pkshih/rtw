@@ -1345,7 +1345,7 @@ static void rtw_usb_phy_cfg(struct rtw_dev *rtwdev,
 	}
 }
 
-int rtw_usb_probe(struct usb_interface *intf, const struct usb_device_id *id)
+int rtw_usb_probe(struct usb_interface *intf, const struct rtw_chip_info *info)
 {
 	struct rtw_dev *rtwdev;
 	struct ieee80211_hw *hw;
@@ -1361,7 +1361,7 @@ int rtw_usb_probe(struct usb_interface *intf, const struct usb_device_id *id)
 	rtwdev = hw->priv;
 	rtwdev->hw = hw;
 	rtwdev->dev = &intf->dev;
-	rtwdev->chip = (struct rtw_chip_info *)id->driver_info;
+	rtwdev->chip = info;
 	rtwdev->hci.ops = &rtw_usb_ops;
 	rtwdev->hci.type = RTW_HCI_TYPE_USB;
 
