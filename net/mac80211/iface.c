@@ -1298,6 +1298,11 @@ int ieee80211_add_virtual_monitor(struct ieee80211_local *local,
 	if (ieee80211_hw_check(&local->hw, NO_VIRTUAL_MONITOR))
 		return 0;
 
+	/* a real chanctx can only be bound to a vif the driver knows */
+	if (!local->emulate_chanctx &&
+	    !ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF))
+		return 0;
+
 	/* Already have a monitor set up, configure it */
 	sdata = wiphy_dereference(local->hw.wiphy, local->monitor_sdata);
 	if (sdata)
@@ -1346,7 +1351,8 @@ int ieee80211_add_virtual_monitor(struct ieee80211_local *local,
 		RCU_INIT_POINTER(local->monitor_sdata, NULL);
 		mutex_unlock(&local->iflist_mtx);
 		synchronize_net();
-		drv_remove_interface(local, sdata);
+		if (ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF))
+			drv_remove_interface(local, sdata);
 		clear_bit(SDATA_STATE_RUNNING, &sdata->state);
 		kfree(sdata);
 		return ret;
