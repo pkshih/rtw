@@ -243,7 +243,16 @@ int rtw89_pci_sync_skb_for_device_and_validate_rx_info(struct rtw89_dev *rtwdev,
 	/* update target rx_tag for next RX */
 	rx_ring->target_rx_tag = rx_info->tag + 1;
 
-	return ret;
+	if (ret)
+		return ret;
+
+	if (unlikely(rx_info->len > RTW89_PCI_RX_BUF_SIZE)) {
+		rtw89_debug(rtwdev, RTW89_DBG_UNEXP, "oversized RXBD len: %u\n",
+			    rx_info->len);
+		return -EINVAL;
+	}
+
+	return 0;
 }
 
 static void rtw89_pci_ctrl_txdma_ch_ax(struct rtw89_dev *rtwdev, bool enable)
@@ -290,7 +299,8 @@ rtw89_skb_put_rx_data(struct rtw89_dev *rtwdev, bool fs, bool ls,
 		rtw89_hex_dump(rtwdev, RTW89_DBG_TXRX, "rx_data: ",
 			       skb->data, rx_info->len);
 		/* length of a single segment skb is desc_info->pkt_size */
-		if (fs && ls) {
+		if (fs && ls &&
+		    offset + desc_info->pkt_size <= RTW89_PCI_RX_BUF_SIZE) {
 			copy_len = desc_info->pkt_size;
 		} else {
 			rtw89_info(rtwdev, "drop rx data due to invalid length\n");
