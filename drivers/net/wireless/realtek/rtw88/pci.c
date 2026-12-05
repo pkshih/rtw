@@ -1928,7 +1928,7 @@ int rtw_pci_probe(struct pci_dev *pdev,
 
 	ret = rtw_pci_request_irq(rtwdev, pdev);
 	if (ret) {
-		ieee80211_unregister_hw(hw);
+		rtw_unregister_hw(rtwdev, hw);
 		goto err_destroy_pci;
 	}
 
