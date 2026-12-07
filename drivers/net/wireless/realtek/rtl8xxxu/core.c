@@ -8104,7 +8104,8 @@ static int rtl8xxxu_probe(struct usb_interface *interface,
 	sband->ht_cap.ht_supported = true;
 	sband->ht_cap.ampdu_factor = IEEE80211_HT_MAX_AMPDU_64K;
 	sband->ht_cap.ampdu_density = IEEE80211_HT_MPDU_DENSITY_16;
-	sband->ht_cap.cap = IEEE80211_HT_CAP_SGI_20;
+	sband->ht_cap.cap = IEEE80211_HT_CAP_SGI_20 |
+			    (1 << IEEE80211_HT_CAP_RX_STBC_SHIFT);
 
 	if (priv->hw_feature.max_bw >= 40) {
 		sband->ht_cap.cap |= IEEE80211_HT_CAP_SGI_40;
