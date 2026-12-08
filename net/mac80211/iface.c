@@ -1969,6 +1969,8 @@ static void ieee80211_setup_sdata(struct ieee80211_sub_if_data *sdata,
 	sdata->control_port_no_preauth = false;
 	sdata->vif.cfg.idle = true;
 	sdata->vif.bss_conf.txpower = INT_MIN; /* unset */
+	memset(&sdata->vif.bss_conf.chanreq, 0,
+	       sizeof(sdata->vif.bss_conf.chanreq));
 
 	sdata->noack_map = 0;
 
