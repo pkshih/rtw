@@ -1055,7 +1055,7 @@ static int ieee80211_netdev_fill_forward_path(struct net_device_path_ctx *ctx,
 			goto out;
 		if (is_multicast_ether_addr(ctx->daddr))
 			goto out;
-		sta = sta_info_get_bss(sdata, ctx->daddr);
+		sta = sta_info_get(sdata, ctx->daddr);
 		break;
 	case NL80211_IFTYPE_AP:
 		if (is_multicast_ether_addr(ctx->daddr))
