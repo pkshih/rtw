@@ -4374,14 +4374,17 @@ static int nl80211_set_wiphy_radio(struct genl_info *info,
 	u32 rts_threshold = 0, old_rts, changed = 0;
 	int result;
 
-	if (!rdev->ops->set_wiphy_params)
-		return -EOPNOTSUPP;
-
 	if (info->attrs[NL80211_ATTR_WIPHY_RTS_THRESHOLD]) {
 		rts_threshold = nla_get_u32(
 				info->attrs[NL80211_ATTR_WIPHY_RTS_THRESHOLD]);
 		changed |= WIPHY_PARAM_RTS_THRESHOLD;
 	}
+
+	if (!changed)
+		return 0;
+
+	if (!rdev->ops->set_wiphy_params)
+		return -EOPNOTSUPP;
 
 	old_rts = rdev->wiphy.radio_cfg[radio_idx].rts_threshold;
 
@@ -4391,7 +4394,7 @@ static int nl80211_set_wiphy_radio(struct genl_info *info,
 	if (result)
 		rdev->wiphy.radio_cfg[radio_idx].rts_threshold = old_rts;
 
-	return 0;
+	return result;
 }
 
 static int nl80211_set_wiphy(struct sk_buff *skb, struct genl_info *info)
