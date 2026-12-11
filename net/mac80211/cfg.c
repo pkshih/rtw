@@ -3935,6 +3935,13 @@ static int ieee80211_set_wiphy_params(struct wiphy *wiphy, int radio_idx,
 	struct ieee80211_local *local = wiphy_priv(wiphy);
 	int err;
 
+	if ((changed & WIPHY_PARAM_RETRY_SHORT) &&
+	    wiphy->retry_short > IEEE80211_MAX_TX_RETRY)
+		return -EINVAL;
+	if ((changed & WIPHY_PARAM_RETRY_LONG) &&
+	    wiphy->retry_long > IEEE80211_MAX_TX_RETRY)
+		return -EINVAL;
+
 	if (changed & WIPHY_PARAM_FRAG_THRESHOLD) {
 		ieee80211_check_fast_xmit_all(local);
 
@@ -3975,16 +3982,10 @@ static int ieee80211_set_wiphy_params(struct wiphy *wiphy, int radio_idx,
 			return err;
 	}
 
-	if (changed & WIPHY_PARAM_RETRY_SHORT) {
-		if (wiphy->retry_short > IEEE80211_MAX_TX_RETRY)
-			return -EINVAL;
+	if (changed & WIPHY_PARAM_RETRY_SHORT)
 		local->hw.conf.short_frame_max_tx_count = wiphy->retry_short;
-	}
-	if (changed & WIPHY_PARAM_RETRY_LONG) {
-		if (wiphy->retry_long > IEEE80211_MAX_TX_RETRY)
-			return -EINVAL;
+	if (changed & WIPHY_PARAM_RETRY_LONG)
 		local->hw.conf.long_frame_max_tx_count = wiphy->retry_long;
-	}
 	if (changed &
 	    (WIPHY_PARAM_RETRY_SHORT | WIPHY_PARAM_RETRY_LONG))
 		ieee80211_hw_config(local, radio_idx,
