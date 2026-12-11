@@ -749,7 +749,7 @@ __sta_info_alloc(struct ieee80211_sub_if_data *sdata,
 		sta->airtime[i].aql_limit_high = local->aql_txq_limit_high[i];
 	}
 
-	for (i = 0; i < IEEE80211_NUM_TIDS; i++)
+	for (i = 0; i < IEEE80211_NUM_TIDS + 1; i++)
 		sta->last_seq_ctrl[i] = cpu_to_le16(USHRT_MAX);
 
 	for (i = 0; i < NUM_NL80211_BANDS; i++) {
