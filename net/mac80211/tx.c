@@ -6030,13 +6030,6 @@ int ieee80211_encrypt_tx_skb(struct sk_buff *skb)
 	if (!info->control.hw_key)
 		return 0;
 
-	memset(&tx, 0, sizeof(tx));
-	tx.key = container_of(info->control.hw_key, struct ieee80211_key, conf);
-	/* NULL it out now so we do full SW crypto */
-	info->control.hw_key = NULL;
-	__skb_queue_head_init(&tx.skbs);
-	__skb_queue_tail(&tx.skbs, skb);
-
 	if (skb->dev)
 		sdata = IEEE80211_DEV_TO_SUB_IF(skb->dev);
 	else if (info->control.vif)
@@ -6044,6 +6037,13 @@ int ieee80211_encrypt_tx_skb(struct sk_buff *skb)
 
 	if (WARN_ON(!sdata))
 		return -EINVAL;
+
+	memset(&tx, 0, sizeof(tx));
+	tx.key = container_of(info->control.hw_key, struct ieee80211_key, conf);
+	/* NULL it out now so we do full SW crypto */
+	info->control.hw_key = NULL;
+	__skb_queue_head_init(&tx.skbs);
+	__skb_queue_tail(&tx.skbs, skb);
 
 	tx.sdata = sdata;
 	tx.local = sdata->local;
