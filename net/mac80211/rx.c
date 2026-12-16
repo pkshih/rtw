@@ -1692,8 +1692,6 @@ static void sta_ps_start(struct sta_info *sta)
 		if (!list_empty(&txqi->schedule_order))
 			list_del_init(&txqi->schedule_order);
 		spin_unlock(&local->active_txq_lock[txq->ac]);
-
-		assign_bit(tid, &sta->txq_buffered_tids, txq_has_queue(txq));
 	}
 
 	sta_info_recalc_tim(sta);

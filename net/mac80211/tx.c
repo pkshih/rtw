@@ -1428,6 +1428,7 @@ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 {
 	struct fq *fq = &local->fq;
 	struct fq_tin *tin = &txqi->tin;
+	struct sta_info *sta = NULL;
 	u32 flow_idx;
 
 	ieee80211_set_skb_enqueue_time(skb);
@@ -1444,11 +1445,22 @@ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 			IEEE80211_TX_INTCFL_NEED_TXPROCESSING;
 		__skb_queue_tail(&txqi->frags, skb);
 	} else {
+		/* TXQ becomes non-empty, update TIM if STA is sleeping */
+		if (txqi->txq.sta && !txq_has_queue(&txqi->txq)) {
+			sta = container_of(txqi->txq.sta, struct sta_info, sta);
+			if (!test_sta_flag(sta, WLAN_STA_PS_STA) &&
+			    !test_sta_flag(sta, WLAN_STA_PS_DRIVER))
+				sta = NULL;
+		}
+
 		flow_idx = fq_flow_idx(fq, skb);
 		fq_tin_enqueue(fq, tin, flow_idx, skb,
 			       fq_skb_free_func);
 	}
 	spin_unlock_bh(&fq->lock);
+
+	if (sta)
+		sta_info_recalc_tim(sta);
 }
 
 static bool fq_vlan_filter_func(struct fq *fq, struct fq_tin *tin,

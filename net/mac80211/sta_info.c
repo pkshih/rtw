@@ -1212,9 +1212,33 @@ static unsigned long ieee80211_tids_for_ac(int ac)
 	}
 }
 
+static unsigned long ieee80211_sta_txq_buffered_tids(struct sta_info *sta)
+{
+	struct fq *fq = &sta->local->fq;
+	unsigned long tids = 0;
+	int tid;
+
+	if (!test_sta_flag(sta, WLAN_STA_PS_STA) &&
+	    !test_sta_flag(sta, WLAN_STA_PS_DRIVER))
+		return 0;
+
+	/* synchronize with enqueue */
+	spin_lock_bh(&fq->lock);
+	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
+		struct ieee80211_txq *txq = sta->sta.txq[tid];
+
+		if (txq && txq_has_queue(txq))
+			tids |= BIT(tid);
+	}
+	spin_unlock_bh(&fq->lock);
+
+	return tids;
+}
+
 static void __sta_info_recalc_tim(struct sta_info *sta, bool ignore_pending)
 {
 	struct ieee80211_local *local = sta->local;
+	unsigned long txq_buffered_tids;
 	struct ps_data *ps;
 	bool indicate_tim = false;
 	u8 ignore_for_tim = sta->sta.uapsd_queues;
@@ -1254,6 +1278,8 @@ static void __sta_info_recalc_tim(struct sta_info *sta, bool ignore_pending)
 	if (ignore_pending)
 		ignore_for_tim = BIT(IEEE80211_NUM_ACS) - 1;
 
+	txq_buffered_tids = ieee80211_sta_txq_buffered_tids(sta);
+
 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
 		unsigned long tids;
 
@@ -1269,8 +1295,7 @@ static void __sta_info_recalc_tim(struct sta_info *sta, bool ignore_pending)
 
 		indicate_tim |=
 			sta->driver_buffered_tids & tids;
-		indicate_tim |=
-			sta->txq_buffered_tids & tids;
+		indicate_tim |= txq_buffered_tids & tids;
 	}
 
  done:
@@ -2032,7 +2057,6 @@ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta)
 
 	BUILD_BUG_ON(BITS_TO_LONGS(IEEE80211_NUM_TIDS) > 1);
 	sta->driver_buffered_tids = 0;
-	sta->txq_buffered_tids = 0;
 
 	if (!ieee80211_hw_check(&local->hw, AP_LINK_PS))
 		drv_sta_notify(local, sdata, STA_NOTIFY_AWAKE, &sta->sta);
@@ -2228,6 +2252,7 @@ static void
 ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 			    enum ieee80211_frame_release_type reason,
 			    struct sk_buff_head *frames,
+			    unsigned long txq_buffered_tids,
 			    unsigned long *driver_release_tids)
 {
 	struct ieee80211_sub_if_data *sdata = sta->sdata;
@@ -2249,7 +2274,7 @@ ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 		if (skb_queue_empty(frames)) {
 			*driver_release_tids |=
 				sta->driver_buffered_tids & tids;
-			*driver_release_tids |= sta->txq_buffered_tids & tids;
+			*driver_release_tids |= txq_buffered_tids & tids;
 		}
 
 		if (!*driver_release_tids) {
@@ -2297,7 +2322,9 @@ ieee80211_sta_ps_deliver_response(struct sta_info *sta,
 	__skb_queue_head_init(&frames);
 
 	ieee80211_sta_ps_get_frames(sta, n_frames, ignored_acs, reason,
-				    &frames, &driver_release_tids);
+				    &frames,
+				    ieee80211_sta_txq_buffered_tids(sta),
+				    &driver_release_tids);
 
 	more_data = ieee80211_sta_ps_more_data(sta, ignored_acs, reason, driver_release_tids);
 
@@ -2330,6 +2357,9 @@ ieee80211_sta_ps_deliver_response(struct sta_info *sta,
 		tid = 7 - 2 * ac;
 
 		ieee80211_send_null_response(sta, tid, reason, true, false);
+
+		/* the TIM bit may have been stale, e.g. due to a TXQ purge */
+		sta_info_recalc_tim(sta);
 	} else if (!driver_release_tids) {
 		struct sk_buff_head pending;
 		struct sk_buff *skb;
