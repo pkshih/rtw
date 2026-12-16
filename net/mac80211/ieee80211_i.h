@@ -184,6 +184,13 @@ typedef unsigned __bitwise ieee80211_tx_result;
 
 #define IEEE80211_TX_UNICAST		BIT(1)
 
+/*
+ * Internally, use "need encap" since it's the better name, but the
+ * hardware might do it instead of software, so alias it to the HW
+ * flag - that way we don't need to translate.
+ */
+#define IEEE80211_TX_INTFL_NEED_80211_ENCAP	IEEE80211_TX_CTL_HW_80211_ENCAP
+
 struct ieee80211_tx_data {
 	struct sk_buff *skb;
 	struct sk_buff_head skbs;

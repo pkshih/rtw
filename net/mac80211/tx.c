@@ -4010,6 +4010,31 @@ free:
 	kfree_skb(skb);
 }
 
+static bool ieee80211_xmit_fast_queue(struct ieee80211_sub_if_data *sdata,
+				      struct sta_info *sta,
+				      const struct ieee80211_fast_tx *fast_tx,
+				      struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+
+	memset(info, 0, sizeof(*info));
+	info->band = fast_tx->band;
+	info->control.vif = &sdata->vif;
+	info->flags = IEEE80211_TX_CTL_FIRST_FRAGMENT |
+		      IEEE80211_TX_CTL_DONTFRAG |
+		      IEEE80211_TX_INTFL_NEED_80211_ENCAP;
+	info->control.flags = IEEE80211_TX_CTRL_FAST_XMIT |
+			      u32_encode_bits(IEEE80211_LINK_UNSPECIFIED,
+					      IEEE80211_TX_CTRL_MLO_LINK);
+
+#ifdef CONFIG_MAC80211_DEBUGFS
+	if (sdata->local->force_tx_status)
+		info->flags |= IEEE80211_TX_CTL_REQ_TX_STATUS;
+#endif
+
+	return ieee80211_queue_skb(sdata->local, sdata, sta, skb);
+}
+
 static bool ieee80211_xmit_fast(struct ieee80211_sub_if_data *sdata,
 				struct sta_info *sta,
 				struct ieee80211_fast_tx *fast_tx,
@@ -4019,8 +4044,7 @@ static bool ieee80211_xmit_fast(struct ieee80211_sub_if_data *sdata,
 	struct ieee80211_hdr *hdr = (void *)fast_tx->hdr;
 	struct tid_ampdu_tx *tid_tx = NULL;
 	struct sk_buff *next;
-	struct ethhdr eth;
-	u8 tid = IEEE80211_NUM_TIDS;
+	u8 tid;
 
 	/* control port protocol needs a lot of special handling */
 	if (cpu_to_be16(ethertype) == sdata->control_port_protocol)
@@ -4045,8 +4069,6 @@ static bool ieee80211_xmit_fast(struct ieee80211_sub_if_data *sdata,
 		}
 	}
 
-	memcpy(&eth, skb->data, ETH_HLEN - 2);
-
 	/* after this point (skb is modified) we cannot return false */
 	skb = ieee80211_tx_skb_fixup(skb, ieee80211_sdata_netdev_features(sdata));
 	if (!skb)
@@ -4054,8 +4076,14 @@ static bool ieee80211_xmit_fast(struct ieee80211_sub_if_data *sdata,
 
 	skb_list_walk_safe(skb, skb, next) {
 		skb_mark_not_on_list(skb);
-		__ieee80211_xmit_fast(sdata, sta, fast_tx, skb, tid_tx,
-				      eth.h_dest, eth.h_source);
+
+		skb = skb_share_check(skb, GFP_ATOMIC);
+		if (unlikely(!skb))
+			continue;
+
+		/* can only fail if the station is no longer uploaded */
+		if (!ieee80211_xmit_fast_queue(sdata, sta, fast_tx, skb))
+			ieee80211_free_txskb(&sdata->local->hw, skb);
 	}
 
 	return true;
@@ -4122,6 +4150,40 @@ static void ieee80211_txq_mcast_ps(struct ieee80211_local *local,
 
 	if (ieee80211_txq_mcast_buffer(sdata, skb))
 		IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_CTL_SEND_AFTER_DTIM;
+}
+
+static int ieee80211_txq_build_hdr(struct ieee80211_tx_data *tx)
+	__must_hold_shared(RCU)
+{
+	const struct ieee80211_fast_tx *fast_tx;
+	struct sk_buff *skb = tx->skb;
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	struct ethhdr eth;
+
+	info->flags &= ~IEEE80211_TX_INTFL_NEED_80211_ENCAP;
+
+	fast_tx = rcu_dereference(tx->sta->fast_tx);
+	if (fast_tx && fast_tx->key == tx->key) {
+		memcpy(&eth, skb->data, ETH_HLEN - 2);
+		if (ieee80211_fast_tx_encap(tx->sdata, fast_tx, skb,
+					    eth.h_dest, eth.h_source)) {
+			ieee80211_free_txskb(&tx->local->hw, skb);
+			return -ENOMEM;
+		}
+		return 0;
+	}
+
+	info->control.flags &= ~IEEE80211_TX_CTRL_FAST_XMIT;
+
+	/* use sta->sdata for VLAN, info->control.vif is the AP */
+	skb = ieee80211_build_hdr(tx->sta->sdata, skb, tx->sta);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+
+	ieee80211_set_qos_hdr(tx->sta->sdata, skb);
+	dev_sw_netstats_tx_add(skb->dev, 1, skb->len);
+	tx->skb = skb;
+	return 0;
 }
 
 static struct sk_buff *__ieee80211_tx_dequeue(struct ieee80211_hw *hw,
@@ -4231,6 +4293,15 @@ begin:
 	if (test_bit(IEEE80211_TXQ_AMPDU, &txqi->flags))
 		info->flags |= (IEEE80211_TX_CTL_AMPDU |
 				IEEE80211_TX_CTL_DONTFRAG);
+
+	/* the fast-xmit check here distinguishes from HW offload */
+	if (info->flags & IEEE80211_TX_INTFL_NEED_80211_ENCAP &&
+	    info->control.flags & IEEE80211_TX_CTRL_FAST_XMIT) {
+		if (ieee80211_txq_build_hdr(&tx))
+			goto begin;
+		skb = tx.skb;
+		hdr = (struct ieee80211_hdr *)skb->data;
+	}
 
 	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
 		if (!ieee80211_hw_check(&local->hw, HAS_RATE_CONTROL)) {
