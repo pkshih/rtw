@@ -123,10 +123,9 @@ void ieee80211_purge_sta_txqs(struct sta_info *sta)
 
 static void __cleanup_single_sta(struct sta_info *sta)
 {
-	int ac, i;
 	struct ieee80211_sub_if_data *sdata = sta->sdata;
-	struct ieee80211_local *local = sdata->local;
 	struct ps_data *ps;
+	int i;
 
 	cancel_work_sync(&sta->drv_deliver_wk);
 
@@ -149,9 +148,6 @@ static void __cleanup_single_sta(struct sta_info *sta)
 	}
 
 	ieee80211_purge_sta_txqs(sta);
-
-	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
-		ieee80211_purge_tx_queue(&local->hw, &sta->tx_filtered[ac]);
 
 	if (ieee80211_vif_is_mesh(&sdata->vif))
 		mesh_sta_cleanup(sta);
@@ -742,7 +738,6 @@ __sta_info_alloc(struct ieee80211_sub_if_data *sdata,
 	sta->airtime_weight = IEEE80211_DEFAULT_AIRTIME_WEIGHT;
 
 	for (i = 0; i < IEEE80211_NUM_ACS; i++) {
-		skb_queue_head_init(&sta->tx_filtered[i]);
 		sta->airtime[i].deficit = sta->airtime_weight;
 		atomic_set(&sta->airtime[i].aql_tx_pending, 0);
 		sta->airtime[i].aql_limit_low = local->aql_txq_limit_low[i];
@@ -1273,10 +1268,6 @@ static void __sta_info_recalc_tim(struct sta_info *sta, bool ignore_pending)
 		if (ignore_for_tim & ieee80211_ac_to_qos_mask[ac])
 			continue;
 
-		indicate_tim |= !skb_queue_empty(&sta->tx_filtered[ac]);
-		if (indicate_tim)
-			break;
-
 		tids = ieee80211_tids_for_ac(ac);
 
 		indicate_tim |=
@@ -1405,35 +1396,9 @@ static bool sta_info_cleanup_expire_txqs(struct ieee80211_local *local,
 static bool sta_info_cleanup_expire_buffered_ac(struct ieee80211_local *local,
 						struct sta_info *sta, int ac)
 {
-	unsigned long flags;
-	struct sk_buff *skb;
 	bool have_buffered;
 
 	have_buffered = sta_info_cleanup_expire_txqs(local, sta, ac);
-
-	/*
-	 * Also check for frames that should expire on the filtered
-	 * queue. Frames here were rejected by the driver.
-	 */
-	for (;;) {
-		spin_lock_irqsave(&sta->tx_filtered[ac].lock, flags);
-		skb = skb_peek(&sta->tx_filtered[ac]);
-		if (sta_info_buffer_expired(sta, skb))
-			skb = __skb_dequeue(&sta->tx_filtered[ac]);
-		else
-			skb = NULL;
-		spin_unlock_irqrestore(&sta->tx_filtered[ac].lock, flags);
-
-		/*
-		 * Frames are queued in order, so if this one
-		 * hasn't expired yet we can stop testing. If
-		 * we actually reached the end of the queue we
-		 * also need to stop, of course.
-		 */
-		if (!skb)
-			break;
-		ieee80211_free_txskb(&local->hw, skb);
-	}
 
 	/*
 	 * Finally, recalculate the TIM bit for this station -- it might
@@ -1447,7 +1412,7 @@ static bool sta_info_cleanup_expire_buffered_ac(struct ieee80211_local *local,
 	 * used to check whether the cleanup timer still needs to run,
 	 * if there are no frames we don't need to rearm the timer.
 	 */
-	return have_buffered || !skb_queue_empty(&sta->tx_filtered[ac]);
+	return have_buffered;
 }
 
 static bool sta_info_cleanup_expire_buffered(struct ieee80211_local *local,
@@ -2074,10 +2039,9 @@ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta)
 	struct ieee80211_local *local = sdata->local;
 	struct txq_info *mmpdu_txqi = sta->mmpdu_txqi;
 	struct sk_buff_head pending;
-	int filtered = 0, buffered = 0, ac, i;
-	unsigned long flags;
 	struct sk_buff *skb;
 	struct ps_data *ps;
+	int buffered, i;
 
 	if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN)
 		sdata = container_of(sdata->bss, struct ieee80211_sub_if_data,
@@ -2116,17 +2080,11 @@ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta)
 
 	skb_queue_head_init(&pending);
 
-	/* sync with ieee80211_tx_h_unicast_ps_buf */
+	/*
+	 * Sync with ieee80211_tx_h_unicast_ps_buf() and the TX status
+	 * path, the internal management TXQ isn't serviced by the driver.
+	 */
 	spin_lock_bh(&sta->ps_lock);
-	/* Send all buffered frames to the station */
-	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
-		spin_lock_irqsave(&sta->tx_filtered[ac].lock, flags);
-		skb_queue_splice_tail_init(&sta->tx_filtered[ac], &pending);
-		spin_unlock_irqrestore(&sta->tx_filtered[ac].lock, flags);
-	}
-	filtered = skb_queue_len(&pending);
-
-	/* the internal management TXQ isn't serviced by the driver */
 	if (!sta->sta.txq[IEEE80211_NUM_TIDS]) {
 		rcu_read_lock();
 		while ((skb = ieee80211_tx_dequeue_ps_release(local,
@@ -2134,7 +2092,7 @@ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta)
 			__skb_queue_tail(&pending, skb);
 		rcu_read_unlock();
 	}
-	buffered = skb_queue_len(&pending) - filtered;
+	buffered = skb_queue_len(&pending);
 
 	ieee80211_add_pending_skbs(local, &pending);
 
@@ -2153,8 +2111,8 @@ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta)
 	sta_info_recalc_tim(sta);
 
 	ps_dbg(sdata,
-	       "STA %pM aid %d sending %d filtered/%d management frames since STA woke up\n",
-	       sta->sta.addr, sta->sta.aid, filtered, buffered);
+	       "STA %pM aid %d sending %d management frames since STA woke up\n",
+	       sta->sta.addr, sta->sta.aid, buffered);
 
 	ieee80211_check_fast_xmit(sta);
 }
@@ -2286,8 +2244,7 @@ ieee80211_sta_ps_more_data(struct sta_info *sta, u8 ignored_acs,
 		if (ignored_acs & ieee80211_ac_to_qos_mask[ac])
 			continue;
 
-		if (!skb_queue_empty(&sta->tx_filtered[ac]) ||
-		    buffered_tids & ieee80211_tids_for_ac(ac))
+		if (buffered_tids & ieee80211_tids_for_ac(ac))
 			return true;
 	}
 
@@ -2347,19 +2304,6 @@ int ieee80211_sta_ps_dequeue_txqs(const struct sta_info *sta, unsigned long tids
 	return n_frames;
 }
 
-static int ieee80211_sta_ps_dequeue(struct sk_buff_head *queue, int n_frames,
-				    struct sk_buff_head *frames)
-{
-	struct sk_buff *skb;
-
-	while (n_frames > 0 && (skb = skb_dequeue(queue))) {
-		__skb_queue_tail(frames, skb);
-		n_frames--;
-	}
-
-	return n_frames;
-}
-
 static void
 ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 			    enum ieee80211_frame_release_type reason,
@@ -2395,8 +2339,6 @@ ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 		if (!*driver_release_tids) {
 			unsigned long txq_tids;
 
-			n_frames = ieee80211_sta_ps_dequeue(&sta->tx_filtered[ac],
-							    n_frames, frames);
 			txq_tids = txq_buffered_tids & tids & mac80211_tids;
 			n_frames = ieee80211_sta_ps_dequeue_txqs(sta, txq_tids,
 								 n_frames, frames);
@@ -2406,9 +2348,6 @@ ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 		 * loop since we can't send more data from other ACs before
 		 * the buffered frames from this.
 		 */
-		if (!skb_queue_empty(&sta->tx_filtered[ac]))
-			break;
-
 		if (ieee80211_sta_txq_buffered_tids(sta) & tids & mac80211_tids)
 			break;
 	}

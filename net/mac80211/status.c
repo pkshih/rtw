@@ -49,7 +49,7 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 	struct ieee80211_hdr *hdr = (void *)skb->data;
 	struct txq_info *txqi = NULL;
 	u32 ctrl_flags, flags;
-	int ac;
+	bool queued;
 
 	if (info->flags & (IEEE80211_TX_CTL_NO_PS_BUFFER |
 			   IEEE80211_TX_CTL_AMPDU |
@@ -58,11 +58,12 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 		return;
 	}
 
-	if (ieee80211_is_data_present(hdr->frame_control) && sta->uploaded) {
-		u8 tid = skb->priority & IEEE80211_QOS_CTL_TID_MASK;
-
-		if (sta->sta.txq[tid])
-			txqi = to_txq_info(sta->sta.txq[tid]);
+	if (sta->uploaded) {
+		if (ieee80211_is_data_present(hdr->frame_control))
+			txqi = sta_txqi(sta, skb->priority &
+					     IEEE80211_QOS_CTL_TID_MASK);
+		else
+			txqi = sta->mmpdu_txqi;
 	}
 
 	/* keep these flags across another trip through the TXQ */
@@ -86,10 +87,6 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 	info->control.flags |= IEEE80211_TX_INTCFL_NEED_TXPROCESSING;
 	info->flags |= IEEE80211_TX_INTFL_RETRANSMISSION;
 	info->flags &= ~IEEE80211_TX_TEMPORARY_FLAGS;
-	if (txqi) {
-		info->control.flags |= ctrl_flags;
-		info->flags |= flags;
-	}
 
 	sta->deflink.status_stats.filtered++;
 
@@ -105,7 +102,6 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 
 	if (ieee80211_is_data_qos(hdr->frame_control)) {
 		u8 *p = ieee80211_get_qos_ctl(hdr);
-		int tid = *p & IEEE80211_QOS_CTL_TID_MASK;
 
 		/*
 		 * Clear EOSP if set, this could happen e.g.
@@ -114,9 +110,6 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 		 */
 		if (*p & IEEE80211_QOS_CTL_EOSP)
 			*p &= ~IEEE80211_QOS_CTL_EOSP;
-		ac = ieee80211_ac_from_tid(tid);
-	} else {
-		ac = IEEE80211_AC_BE;
 	}
 
 	/*
@@ -161,50 +154,66 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 	 *      changes before calling TX status events if ordering can be
 	 *	unknown.
 	 */
-	if (txqi) {
-		if (!test_sta_flag(sta, WLAN_STA_PS_STA)) {
-			if (info->flags & IEEE80211_TX_INTFL_RETRIED)
-				goto drop;
-			info->flags |= IEEE80211_TX_INTFL_RETRIED;
+	if (!txqi)
+		goto retry;
+
+	if (txqi->txq.tid == IEEE80211_NUM_TIDS &&
+	    !sta->sta.txq[IEEE80211_NUM_TIDS]) {
+		/*
+		 * The internal management TXQ is only used while the station
+		 * is in powersave, see ieee80211_tx_h_unicast_ps_buf().
+		 */
+		spin_lock_bh(&sta->ps_lock);
+		if (!test_sta_flag(sta, WLAN_STA_PS_STA) &&
+		    !test_sta_flag(sta, WLAN_STA_PS_DRIVER) &&
+		    !test_sta_flag(sta, WLAN_STA_PS_DELIVER)) {
+			spin_unlock_bh(&sta->ps_lock);
+			goto retry;
 		}
 
-		if (!ieee80211_txq_queue_filtered(local, txqi, skb))
+		info->control.flags |= ctrl_flags;
+		info->flags |= flags;
+		queued = ieee80211_txq_queue_filtered(local, txqi, skb);
+		spin_unlock_bh(&sta->ps_lock);
+
+		if (!queued)
 			goto drop;
 
-		/*
-		 * ieee80211_sta_ps_deliver_wakeup() either sees the frame
-		 * and wakes the TXQ, or this code sees it awake and does
-		 */
-		smp_mb();
-
-		if (test_sta_flag(sta, WLAN_STA_PS_STA)) {
+		if (test_sta_flag(sta, WLAN_STA_PS_STA))
 			sta_info_recalc_tim(sta);
-
-			if (!timer_pending(&local->sta_cleanup))
-				mod_timer(&local->sta_cleanup,
-					  round_jiffies(jiffies +
-							STA_INFO_CLEANUP_INTERVAL));
-		} else {
-			/* avoid recursive driver calls */
-			ieee80211_schedule_txq(&local->hw, &txqi->txq);
-			set_bit(IEEE80211_TXQ_DIRTY, &txqi->flags);
-			tasklet_schedule(&local->wake_txqs_tasklet);
-		}
+		sta_info_schedule_cleanup(local);
 		return;
 	}
 
-	if (test_sta_flag(sta, WLAN_STA_PS_STA) &&
-	    skb_queue_len(&sta->tx_filtered[ac]) < STA_MAX_TX_BUFFER) {
-		skb_queue_tail(&sta->tx_filtered[ac], skb);
+	if (!test_sta_flag(sta, WLAN_STA_PS_STA)) {
+		if (info->flags & IEEE80211_TX_INTFL_RETRIED)
+			goto drop;
+		info->flags |= IEEE80211_TX_INTFL_RETRIED;
+	}
+
+	info->control.flags |= ctrl_flags;
+	info->flags |= flags;
+	if (!ieee80211_txq_queue_filtered(local, txqi, skb))
+		goto drop;
+
+	/*
+	 * ieee80211_sta_ps_deliver_wakeup() either sees the frame
+	 * and wakes the TXQ, or this code sees it awake and does
+	 */
+	smp_mb();
+
+	if (test_sta_flag(sta, WLAN_STA_PS_STA)) {
 		sta_info_recalc_tim(sta);
-
-		if (!timer_pending(&local->sta_cleanup))
-			mod_timer(&local->sta_cleanup,
-				  round_jiffies(jiffies +
-						STA_INFO_CLEANUP_INTERVAL));
-		return;
+		sta_info_schedule_cleanup(local);
+	} else {
+		/* avoid recursive driver calls */
+		ieee80211_schedule_txq(&local->hw, &txqi->txq);
+		set_bit(IEEE80211_TXQ_DIRTY, &txqi->flags);
+		tasklet_schedule(&local->wake_txqs_tasklet);
 	}
+	return;
 
+retry:
 	if (!test_sta_flag(sta, WLAN_STA_PS_STA) &&
 	    !(info->flags & IEEE80211_TX_INTFL_RETRIED)) {
 		/* Software retry the packet once */
@@ -215,8 +224,7 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 
 drop:
 	ps_dbg_ratelimited(sta->sdata,
-			   "dropped TX filtered frame, queue_len=%d PS=%d @%lu\n",
-			   txqi ? -1 : skb_queue_len(&sta->tx_filtered[ac]),
+			   "dropped TX filtered frame PS=%d @%lu\n",
 			   !!test_sta_flag(sta, WLAN_STA_PS_STA), jiffies);
 	ieee80211_free_txskb(&local->hw, skb);
 }

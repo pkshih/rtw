@@ -664,12 +664,6 @@ struct ieee80211_sta_removed_link_stats {
  * @ps_lock: used for powersave (when mac80211 is the AP) related locking
  * @mmpdu_txqi: the management TXQ, used internally even if the driver
  *	doesn't want to use it
- * @tx_filtered: buffers (per AC) of frames we already tried to
- *	transmit but were filtered by hardware due to STA having
- *	entered power saving state, these are also delivered to
- *	the station when it leaves powersave or polls for frames.
- *	Only used for frames not on a TID TXQ, filtered data frames
- *	are put back onto the frags queue of their TXQ instead.
  * @driver_buffered_tids: bitmap of TIDs the driver has data buffered on
  * @ps_release_tids: TIDs for which the driver can dequeue from TXQs
  *	during release_buffered_frames(), only non-zero during that
@@ -757,7 +751,6 @@ struct sta_info {
 	/* STA powersave lock and frame queues */
 	spinlock_t ps_lock;
 	struct txq_info *mmpdu_txqi;
-	struct sk_buff_head tx_filtered[IEEE80211_NUM_ACS];
 	unsigned long driver_buffered_tids;
 	unsigned long ps_release_tids;
 

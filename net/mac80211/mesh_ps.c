@@ -462,7 +462,7 @@ static void mps_frame_deliver(struct sta_info *sta, int n_frames)
 	int ac;
 	struct sk_buff_head frames;
 	struct sk_buff *skb;
-	bool more_data = false;
+	bool more_data;
 
 	skb_queue_head_init(&frames);
 
@@ -472,23 +472,12 @@ static void mps_frame_deliver(struct sta_info *sta, int n_frames)
 	txq_buffered_tids = ieee80211_sta_txq_buffered_tids(sta);
 
 	/* collect frame(s) from buffers */
-	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
-		while (n_frames > 0 &&
-		       (skb = skb_dequeue(&sta->tx_filtered[ac]))) {
-			n_frames--;
-			__skb_queue_tail(&frames, skb);
-		}
-
+	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
 		n_frames = ieee80211_sta_ps_dequeue_txqs(sta,
 				txq_buffered_tids & ieee80211_tids_for_ac(ac),
 				n_frames, &frames);
 
-		if (!skb_queue_empty(&sta->tx_filtered[ac]))
-			more_data = true;
-	}
-
-	if (ieee80211_sta_txq_buffered_tids(sta))
-		more_data = true;
+	more_data = ieee80211_sta_txq_buffered_tids(sta);
 
 	/* nothing to send? -> EOSP */
 	if (skb_queue_empty(&frames)) {
@@ -588,8 +577,7 @@ void ieee80211_mpsp_trigger_process(u8 *qc, struct sta_info *sta,
 void ieee80211_mps_frame_release(struct sta_info *sta,
 				 struct ieee802_11_elems *elems)
 {
-	int ac, buffer_local = 0;
-	bool has_buffered = false;
+	bool has_buffered = false, buffer_local = false;
 
 	if (sta->mesh->plink_state == NL80211_PLINK_ESTAB)
 		has_buffered = ieee80211_check_tim(elems->tim, elems->tim_len,
@@ -604,12 +592,9 @@ void ieee80211_mps_frame_release(struct sta_info *sta,
 	    (!elems->awake_window || !get_unaligned_le16(elems->awake_window)))
 		return;
 
-	if (!test_sta_flag(sta, WLAN_STA_MPSP_OWNER)) {
-		for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
-			buffer_local += skb_queue_len(&sta->tx_filtered[ac]);
-		if (ieee80211_sta_txq_buffered_tids(sta))
-			buffer_local++;
-	}
+	if (!test_sta_flag(sta, WLAN_STA_MPSP_OWNER) &&
+	    ieee80211_sta_txq_buffered_tids(sta))
+		buffer_local = true;
 
 	if (!has_buffered && !buffer_local)
 		return;

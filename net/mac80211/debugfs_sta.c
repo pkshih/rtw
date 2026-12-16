@@ -112,7 +112,7 @@ static ssize_t sta_num_ps_buf_frames_read(struct file *file,
 
 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
 		unsigned long tids = ieee80211_tids_for_ac(ac);
-		unsigned int n = skb_queue_len(&sta->tx_filtered[ac]);
+		unsigned int n = 0;
 		int tid;
 
 		spin_lock_bh(&fq->lock);
