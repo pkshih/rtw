@@ -1278,7 +1278,9 @@ static struct txq_info *ieee80211_get_txq(struct ieee80211_local *local,
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 	struct ieee80211_txq *txq = NULL;
 
-	if ((info->flags & IEEE80211_TX_CTL_SEND_AFTER_DTIM) ||
+	/* TXQs buffer frames, send unbuffered ones directly */
+	if (info->flags & (IEEE80211_TX_CTL_SEND_AFTER_DTIM |
+			   IEEE80211_TX_CTL_NO_PS_BUFFER) ||
 	    (info->control.flags & IEEE80211_TX_CTRL_PS_RESPONSE))
 		return NULL;
 
@@ -1486,6 +1488,14 @@ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 	ieee80211_set_skb_enqueue_time(skb);
 
 	spin_lock_bh(&fq->lock);
+	/* TXQ becomes non-empty, update TIM if STA is sleeping */
+	if (txqi->txq.sta && !txq_has_queue(&txqi->txq)) {
+		sta = container_of(txqi->txq.sta, struct sta_info, sta);
+		if (!test_sta_flag(sta, WLAN_STA_PS_STA) &&
+		    !test_sta_flag(sta, WLAN_STA_PS_DRIVER))
+			sta = NULL;
+	}
+
 	/*
 	 * For management frames, don't really apply codel etc.,
 	 * we don't want to apply any shaping or anything we just
@@ -1497,14 +1507,6 @@ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 			IEEE80211_TX_INTCFL_NEED_TXPROCESSING;
 		__skb_queue_tail(&txqi->frags, skb);
 	} else {
-		/* TXQ becomes non-empty, update TIM if STA is sleeping */
-		if (txqi->txq.sta && !txq_has_queue(&txqi->txq)) {
-			sta = container_of(txqi->txq.sta, struct sta_info, sta);
-			if (!test_sta_flag(sta, WLAN_STA_PS_STA) &&
-			    !test_sta_flag(sta, WLAN_STA_PS_DRIVER))
-				sta = NULL;
-		}
-
 		flow_idx = fq_flow_idx(fq, skb);
 		fq_tin_enqueue(fq, tin, flow_idx, skb,
 			       fq_skb_free_func);
@@ -4001,7 +4003,7 @@ static bool ieee80211_txq_ps_tx_ok(const struct txq_info *txqi)
 {
 	struct sta_info *sta;
 
-	if (!txqi->txq.sta || txqi->txq.tid == IEEE80211_NUM_TIDS)
+	if (!txqi->txq.sta)
 		return true;
 
 	sta = container_of(txqi->txq.sta, struct sta_info, sta);

@@ -1199,7 +1199,7 @@ unsigned long ieee80211_tids_for_ac(int ac)
 	/* If we ever support TIDs > 7, this obviously needs to be adjusted */
 	switch (ac) {
 	case IEEE80211_AC_VO:
-		return BIT(6) | BIT(7);
+		return BIT(6) | BIT(7) | BIT(IEEE80211_NUM_TIDS);
 	case IEEE80211_AC_VI:
 		return BIT(4) | BIT(5);
 	case IEEE80211_AC_BE:
@@ -1210,6 +1210,13 @@ unsigned long ieee80211_tids_for_ac(int ac)
 		WARN_ON(1);
 		return 0;
 	}
+}
+
+static struct txq_info *sta_txqi(const struct sta_info *sta, int tid)
+{
+	if (!sta->sta.txq[tid])
+		return NULL;
+	return to_txq_info(sta->sta.txq[tid]);
 }
 
 unsigned long ieee80211_sta_txq_buffered_tids(struct sta_info *sta)
@@ -1224,10 +1231,10 @@ unsigned long ieee80211_sta_txq_buffered_tids(struct sta_info *sta)
 
 	/* synchronize with enqueue */
 	spin_lock_bh(&fq->lock);
-	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
-		struct ieee80211_txq *txq = sta->sta.txq[tid];
+	for (tid = 0; tid <= IEEE80211_NUM_TIDS; tid++) {
+		struct txq_info *txqi = sta_txqi(sta, tid);
 
-		if (txq && txq_has_queue(txq))
+		if (txqi && txq_has_queue(&txqi->txq))
 			tids |= BIT(tid);
 	}
 	spin_unlock_bh(&fq->lock);
@@ -1356,14 +1363,12 @@ static bool sta_info_cleanup_expire_filtered_txqs(struct ieee80211_local *local,
 	__skb_queue_head_init(&expired);
 
 	spin_lock_bh(&fq->lock);
-	for_each_set_bit(tid, &tids, IEEE80211_NUM_TIDS) {
-		struct txq_info *txqi;
+	for_each_set_bit(tid, &tids, IEEE80211_NUM_TIDS + 1) {
+		struct txq_info *txqi = sta_txqi(sta, tid);
 		struct sk_buff *skb;
 
-		if (!sta->sta.txq[tid])
+		if (!txqi)
 			continue;
-
-		txqi = to_txq_info(sta->sta.txq[tid]);
 
 		while ((skb = skb_peek(&txqi->frags))) {
 			if (!(IEEE80211_SKB_CB(skb)->flags &
@@ -2345,7 +2350,7 @@ int ieee80211_sta_ps_dequeue_txqs(const struct sta_info *sta, unsigned long tids
 		struct txq_info *txq;
 		struct sk_buff *skb;
 
-		txq = to_txq_info(sta->sta.txq[tid]);
+		txq = sta_txqi(sta, tid);
 		skb = ieee80211_tx_dequeue_ps_release(local, txq);
 		if (!skb) {
 			tids &= ~BIT(tid);
@@ -2390,12 +2395,14 @@ ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 
 	/* Get response frame(s) and more data bit for the last one. */
 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
-		unsigned long tids;
+		unsigned long tids, mac80211_tids;
 
 		if (ignored_acs & ieee80211_ac_to_qos_mask[ac])
 			continue;
 
 		tids = ieee80211_tids_for_ac(ac);
+		/* mac80211 releases frames from the management TXQ itself */
+		mac80211_tids = from_txqs ? tids : BIT(IEEE80211_NUM_TIDS);
 
 		/* if we already have frames from software, then we can't also
 		 * release from hardware queues
@@ -2404,21 +2411,19 @@ ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 			*driver_release_tids |=
 				sta->driver_buffered_tids & tids;
 			if (!from_txqs)
-				*driver_release_tids |= txq_buffered_tids & tids;
+				*driver_release_tids |= txq_buffered_tids & tids &
+							~BIT(IEEE80211_NUM_TIDS);
 		}
 
 		if (!*driver_release_tids) {
+			unsigned long txq_tids;
 			int remaining;
 
 			n_frames = ieee80211_sta_ps_dequeue(&sta->tx_filtered[ac],
 							    n_frames, frames);
-			if (from_txqs) {
-				unsigned long txq_tids = txq_buffered_tids & tids;
-				n_frames = ieee80211_sta_ps_dequeue_txqs(sta,
-									 txq_tids,
-									 n_frames,
-									 frames);
-			}
+			txq_tids = txq_buffered_tids & tids & mac80211_tids;
+			n_frames = ieee80211_sta_ps_dequeue_txqs(sta, txq_tids,
+								 n_frames, frames);
 
 			remaining = n_frames;
 			n_frames = ieee80211_sta_ps_dequeue(&sta->ps_tx_buf[ac],
@@ -2434,8 +2439,7 @@ ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 		    !skb_queue_empty(&sta->ps_tx_buf[ac]))
 			break;
 
-		if (from_txqs &&
-		    ieee80211_sta_txq_buffered_tids(sta) & tids)
+		if (ieee80211_sta_txq_buffered_tids(sta) & tids & mac80211_tids)
 			break;
 	}
 }
