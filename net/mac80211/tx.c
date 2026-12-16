@@ -279,9 +279,6 @@ ieee80211_tx_h_check_assoc(struct ieee80211_tx_data *tx)
 	if (tx->sdata->vif.type == NL80211_IFTYPE_OCB)
 		return TX_CONTINUE;
 
-	if (tx->flags & IEEE80211_TX_PS_BUFFERED)
-		return TX_CONTINUE;
-
 	if (tx->sta)
 		assoc = test_sta_flag(tx->sta, WLAN_STA_ASSOC);
 
@@ -328,14 +325,45 @@ static void fq_skb_free_func(struct fq *fq,
 	ieee80211_free_txskb(&local->hw, skb);
 }
 
+static struct sk_buff *ieee80211_txq_dequeue_oldest(struct fq *fq,
+						    struct fq_tin *tin)
+{
+	struct list_head *lists[] = { &tin->new_flows, &tin->old_flows };
+	struct fq_flow *flow, *oldest = NULL;
+	codel_time_t oldest_time = 0;
+
+	lockdep_assert_held(&fq->lock);
+
+	for (int i = 0; i < ARRAY_SIZE(lists); i++) {
+		list_for_each_entry(flow, lists[i], flowchain) {
+			struct sk_buff *skb = skb_peek(&flow->queue);
+			codel_time_t t;
+
+			if (!skb)
+				continue;
+
+			t = IEEE80211_SKB_CB(skb)->control.enqueue_time;
+			if (!oldest || codel_time_before(t, oldest_time)) {
+				oldest = flow;
+				oldest_time = t;
+			}
+		}
+	}
+
+	if (!oldest)
+		return NULL;
+
+	return fq_flow_dequeue(fq, oldest);
+}
+
 static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 				  struct txq_info *txqi,
 				  struct sk_buff *skb)
 {
+	struct sk_buff *drop = NULL, *drop_oldest = NULL;
 	struct fq *fq = &local->fq;
 	struct fq_tin *tin = &txqi->tin;
 	struct sta_info *sta = NULL;
-	struct sk_buff *drop = NULL;
 	bool was_empty;
 	u32 flow_idx;
 
@@ -368,11 +396,26 @@ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 			__skb_queue_tail(&txqi->frags, skb);
 		}
 	} else {
+		if (unlikely(!txqi->txq.sta &&
+			     IEEE80211_SKB_CB(skb)->flags &
+			     IEEE80211_TX_CTL_SEND_AFTER_DTIM)) {
+			set_bit(IEEE80211_TXQ_MCAST_PS, &txqi->flags);
+			if (tin->backlog_packets >= AP_MAX_BC_BUFFER)
+				drop_oldest = ieee80211_txq_dequeue_oldest(fq,
+									   tin);
+		}
+
 		flow_idx = fq_flow_idx(fq, skb);
 		fq_tin_enqueue(fq, tin, flow_idx, skb,
 			       fq_skb_free_func);
 	}
 	spin_unlock_bh(&fq->lock);
+
+	if (unlikely(drop_oldest)) {
+		ps_dbg(vif_to_sdata(txqi->txq.vif),
+		       "BC TX buffer full - dropping the oldest frame\n");
+		ieee80211_free_txskb(&local->hw, drop_oldest);
+	}
 
 	if (unlikely(drop)) {
 		ps_dbg(sta->sdata,
@@ -388,43 +431,12 @@ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 	}
 }
 
-/* This function is called whenever the AP is about to exceed the maximum limit
- * of buffered multicast frames for power saving STAs. This situation should not
- * really happen often during normal operation, so dropping the oldest buffered
- * packet from each queue should be OK to make some room for new frames. */
-static void purge_old_ps_buffers(struct ieee80211_local *local)
-{
-	int total = 0, purged = 0;
-	struct sk_buff *skb;
-	struct ieee80211_sub_if_data *sdata;
-
-	list_for_each_entry_rcu(sdata, &local->interfaces, list) {
-		struct ps_data *ps;
-
-		if (sdata->vif.type == NL80211_IFTYPE_AP)
-			ps = &sdata->u.ap.ps;
-		else if (ieee80211_vif_is_mesh(&sdata->vif))
-			ps = &sdata->u.mesh.ps;
-		else
-			continue;
-
-		skb = skb_dequeue(&ps->bc_buf);
-		if (skb) {
-			purged++;
-			ieee80211_free_txskb(&local->hw, skb);
-		}
-		total += skb_queue_len(&ps->bc_buf);
-	}
-
-	local->total_ps_buffered = total;
-	ps_dbg_hw(&local->hw, "PS buffers full - purged %d frames\n", purged);
-}
-
 static ieee80211_tx_result
 ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
 {
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(tx->skb);
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)tx->skb->data;
+	struct ieee80211_sub_if_data *sdata = tx->sdata;
 	struct ps_data *ps;
 
 	/*
@@ -432,7 +444,7 @@ ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
 	 *
 	 * If any of the associated/peer stations is in power save mode,
 	 * the frame is buffered to be sent after DTIM beacon frame.
-	 * This is done either by the hardware or us.
+	 * This is done either by the hardware or us (on the interface TXQ).
 	 */
 
 	/* powersaving STAs currently only in AP/VLAN/mesh mode */
@@ -442,6 +454,8 @@ ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
 			return TX_CONTINUE;
 
 		ps = &tx->sdata->bss->ps;
+		sdata = container_of(tx->sdata->bss,
+				     struct ieee80211_sub_if_data, u.ap);
 	} else if (ieee80211_vif_is_mesh(&tx->sdata->vif)) {
 		ps = &tx->sdata->u.mesh.ps;
 	} else {
@@ -460,29 +474,15 @@ ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
 		info->hw_queue = tx->sdata->vif.cab_queue;
 
 	/* no stations in PS mode and no buffered packets */
-	if (!atomic_read(&ps->num_sta_ps) && skb_queue_empty(&ps->bc_buf))
+	if (!atomic_read(&ps->num_sta_ps) &&
+	    !(sdata->vif.txq &&
+	      test_bit(IEEE80211_TXQ_MCAST_PS,
+		       &to_txq_info(sdata->vif.txq)->flags)))
 		return TX_CONTINUE;
 
 	info->flags |= IEEE80211_TX_CTL_SEND_AFTER_DTIM;
 
-	/* device releases frame after DTIM beacon */
-	if (!ieee80211_hw_check(&tx->local->hw, HOST_BROADCAST_PS_BUFFERING))
-		return TX_CONTINUE;
-
-	/* buffered in mac80211 */
-	if (tx->local->total_ps_buffered >= TOTAL_MAX_TX_BUFFER)
-		purge_old_ps_buffers(tx->local);
-
-	if (skb_queue_len(&ps->bc_buf) >= AP_MAX_BC_BUFFER) {
-		ps_dbg(tx->sdata,
-		       "BC TX buffer full - dropping the oldest frame\n");
-		ieee80211_free_txskb(&tx->local->hw, skb_dequeue(&ps->bc_buf));
-	} else
-		tx->local->total_ps_buffered++;
-
-	skb_queue_tail(&ps->bc_buf, tx->skb);
-
-	return TX_QUEUED;
+	return TX_CONTINUE;
 }
 
 static int ieee80211_use_mfp(__le16 fc, struct sta_info *sta,
@@ -565,9 +565,6 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
 static ieee80211_tx_result debug_noinline
 ieee80211_tx_h_ps_buf(struct ieee80211_tx_data *tx)
 {
-	if (unlikely(tx->flags & IEEE80211_TX_PS_BUFFERED))
-		return TX_CONTINUE;
-
 	if (tx->flags & IEEE80211_TX_UNICAST)
 		return ieee80211_tx_h_unicast_ps_buf(tx);
 	else
@@ -1323,10 +1320,17 @@ static struct txq_info *ieee80211_get_txq(struct ieee80211_local *local,
 	struct ieee80211_txq *txq = NULL;
 
 	/* TXQs buffer frames, send unbuffered ones directly */
-	if (info->flags & (IEEE80211_TX_CTL_SEND_AFTER_DTIM |
-			   IEEE80211_TX_CTL_NO_PS_BUFFER) ||
+	if ((info->flags & IEEE80211_TX_CTL_NO_PS_BUFFER) ||
 	    (info->control.flags & IEEE80211_TX_CTRL_PS_RESPONSE))
 		return NULL;
+
+	if (info->flags & IEEE80211_TX_CTL_SEND_AFTER_DTIM) {
+		if (!ieee80211_hw_check(&local->hw,
+					HOST_BROADCAST_PS_BUFFERING) ||
+		    !vif->txq)
+			return NULL;
+		return to_txq_info(vif->txq);
+	}
 
 	/*
 	 * While (re)association request/response frames are not considered
@@ -1417,7 +1421,7 @@ static void codel_drop_func(struct sk_buff *skb,
 	ieee80211_free_txskb(hw, skb);
 }
 
-/* bypass codel since PS can last a long time */
+/* bypass codel since PS or DTIM buffering can last a long time */
 static bool ieee80211_txq_codel_bypass(struct txq_info *txqi,
 				       const struct fq_flow *flow)
 {
@@ -1425,7 +1429,7 @@ static bool ieee80211_txq_codel_bypass(struct txq_info *txqi,
 	struct sk_buff *skb;
 
 	if (!txqi->txq.sta)
-		return false;
+		return test_bit(IEEE80211_TXQ_MCAST_PS, &txqi->flags);
 
 	sta = container_of(txqi->txq.sta, struct sta_info, sta);
 	if (test_sta_flag(sta, WLAN_STA_PS_STA) ||
@@ -1687,11 +1691,25 @@ void ieee80211_txq_purge(struct ieee80211_local *local,
 	spin_lock_bh(&fq->lock);
 	fq_tin_reset(fq, tin, fq_skb_free_func);
 	ieee80211_purge_tx_queue(&local->hw, &txqi->frags);
+	clear_bit(IEEE80211_TXQ_MCAST_PS, &txqi->flags);
 	spin_unlock_bh(&fq->lock);
 
 	spin_lock_bh(&local->active_txq_lock[txqi->txq.ac]);
 	list_del_init(&txqi->schedule_order);
 	spin_unlock_bh(&local->active_txq_lock[txqi->txq.ac]);
+}
+
+void ieee80211_txq_purge_mcast_ps(struct ieee80211_local *local,
+				  const struct ieee80211_sub_if_data *sdata)
+{
+	struct txq_info *txqi;
+
+	if (!sdata->vif.txq)
+		return;
+
+	txqi = to_txq_info(sdata->vif.txq);
+	if (test_bit(IEEE80211_TXQ_MCAST_PS, &txqi->flags))
+		ieee80211_txq_purge(local, txqi);
 }
 
 void ieee80211_txq_set_params(struct ieee80211_local *local, int radio_idx)
@@ -4050,7 +4068,7 @@ static bool ieee80211_txq_ps_tx_ok(const struct txq_info *txqi)
 	struct sta_info *sta;
 
 	if (!txqi->txq.sta)
-		return true;
+		return !test_bit(IEEE80211_TXQ_MCAST_PS, &txqi->flags);
 
 	sta = container_of(txqi->txq.sta, struct sta_info, sta);
 
@@ -5431,8 +5449,13 @@ static void __ieee80211_beacon_add_tim(struct ieee80211_sub_if_data *sdata,
 	skb_put_u8(skb, ps->dtim_count);
 	skb_put_u8(skb, link_conf->dtim_period);
 
-	if (ps->dtim_count == 0 && !skb_queue_empty(&ps->bc_buf))
-		mcast_traffic = true;
+	if (ps->dtim_count == 0 && sdata->vif.txq) {
+		struct txq_info *txqi = to_txq_info(sdata->vif.txq);
+
+		mcast_traffic = test_bit(IEEE80211_TXQ_MCAST_PS,
+					 &txqi->flags) &&
+				txq_has_queue(&txqi->txq);
+	}
 
 	ps->dtim_bc_mc = mcast_traffic;
 
@@ -6527,14 +6550,17 @@ ieee80211_get_buffered_bc(struct ieee80211_hw *hw,
 			  struct ieee80211_vif *vif)
 {
 	struct ieee80211_local *local = hw_to_local(hw);
-	struct sk_buff *skb = NULL;
-	struct ieee80211_tx_data tx;
-	struct ieee80211_sub_if_data *sdata;
-	struct ps_data *ps;
-	struct ieee80211_tx_info *info;
+	struct ieee80211_sub_if_data *sdata = vif_to_sdata(vif);
 	struct ieee80211_chanctx_conf *chanctx_conf;
+	struct ieee80211_tx_info *info;
+	struct sk_buff *skb = NULL;
+	struct txq_info *txqi;
+	struct ps_data *ps;
 
-	sdata = vif_to_sdata(vif);
+	if (!vif->txq)
+		return NULL;
+
+	txqi = to_txq_info(vif->txq);
 
 	rcu_read_lock();
 	chanctx_conf = rcu_dereference(sdata->vif.bss_conf.chanctx_conf);
@@ -6559,36 +6585,29 @@ ieee80211_get_buffered_bc(struct ieee80211_hw *hw,
 	if (ps->dtim_count != 0 || !ps->dtim_bc_mc)
 		goto out; /* send buffered bc/mc only after DTIM beacon */
 
-	while (1) {
-		skb = skb_dequeue(&ps->bc_buf);
-		if (!skb)
-			goto out;
-		local->total_ps_buffered--;
+	local_bh_disable();
+	skb = __ieee80211_tx_dequeue(hw, vif->txq, true);
 
-		if (!skb_queue_empty(&ps->bc_buf) && skb->len >= 2) {
-			struct ieee80211_hdr *hdr =
-				(struct ieee80211_hdr *) skb->data;
-			/* more buffered multicast/broadcast frames ==> set
-			 * MoreData flag in IEEE 802.11 header to inform PS
-			 * STAs */
-			hdr->frame_control |=
-				cpu_to_le16(IEEE80211_FCTL_MOREDATA);
-		}
+	spin_lock(&local->fq.lock);
+	if (!txq_has_queue(vif->txq)) {
+		clear_bit(IEEE80211_TXQ_MCAST_PS, &txqi->flags);
+	} else if (skb &&
+		   !(IEEE80211_SKB_CB(skb)->flags &
+		     IEEE80211_TX_CTL_HW_80211_ENCAP)) {
+		struct ieee80211_hdr *hdr = (void *)skb->data;
 
-		if (sdata->vif.type == NL80211_IFTYPE_AP)
-			sdata = IEEE80211_DEV_TO_SUB_IF(skb->dev);
-		if (!ieee80211_tx_prepare(sdata, &tx, NULL, skb))
-			break;
-		ieee80211_free_txskb(hw, skb);
+		/* inform PS stations about more buffered frames */
+		hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_MOREDATA);
 	}
+	spin_unlock(&local->fq.lock);
+	local_bh_enable();
+
+	if (!skb)
+		goto out;
 
 	info = IEEE80211_SKB_CB(skb);
-
-	tx.flags |= IEEE80211_TX_PS_BUFFERED;
+	info->flags |= IEEE80211_TX_CTL_SEND_AFTER_DTIM;
 	info->band = chanctx_conf->def.chan->band;
-
-	if (invoke_tx_handlers(&tx))
-		skb = NULL;
  out:
 	rcu_read_unlock();
 

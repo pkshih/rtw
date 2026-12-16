@@ -608,8 +608,15 @@ IEEE80211_IF_FILE(num_mcast_sta_vlan, u.vlan.num_mcast_sta, ATOMIC);
 static ssize_t ieee80211_if_fmt_num_buffered_multicast(
 	const struct ieee80211_sub_if_data *sdata, char *buf, int buflen)
 {
+	struct txq_info *txqi;
+
+	if (!sdata->vif.txq)
+		return scnprintf(buf, buflen, "0\n");
+
+	txqi = to_txq_info(sdata->vif.txq);
 	return scnprintf(buf, buflen, "%u\n",
-			 skb_queue_len(&sdata->u.ap.ps.bc_buf));
+			 test_bit(IEEE80211_TXQ_MCAST_PS, &txqi->flags) ?
+			 txqi->tin.backlog_packets : 0);
 }
 IEEE80211_IF_FILE_R(num_buffered_multicast);
 
