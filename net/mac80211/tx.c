@@ -356,6 +356,43 @@ static struct sk_buff *ieee80211_txq_dequeue_oldest(struct fq *fq,
 	return fq_flow_dequeue(fq, oldest);
 }
 
+static struct ps_data *
+ieee80211_sdata_ps_data(struct ieee80211_sub_if_data *sdata)
+{
+	/* only AP and mesh have PS support now */
+	if (sdata->vif.type == NL80211_IFTYPE_AP ||
+	    sdata->vif.type == NL80211_IFTYPE_AP_VLAN) {
+		if (!sdata->bss)
+			return NULL;
+		return &sdata->bss->ps;
+	}
+
+	if (ieee80211_vif_is_mesh(&sdata->vif))
+		return &sdata->u.mesh.ps;
+
+	return NULL;
+}
+
+static bool ieee80211_txq_mcast_buffer(struct ieee80211_sub_if_data *sdata,
+				       struct sk_buff *skb)
+{
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+	struct ps_data *ps = ieee80211_sdata_ps_data(sdata);
+
+	if (!ps || !is_multicast_ether_addr(hdr->addr1) ||
+	    ieee80211_has_order(hdr->frame_control))
+		return false;
+
+	if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN)
+		sdata = container_of(sdata->bss, struct ieee80211_sub_if_data,
+				     u.ap);
+
+	return atomic_read(&ps->num_sta_ps) ||
+	       (sdata->vif.txq &&
+		test_bit(IEEE80211_TXQ_MCAST_PS,
+			 &to_txq_info(sdata->vif.txq)->flags));
+}
+
 static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 				  struct txq_info *txqi,
 				  struct sk_buff *skb)
@@ -397,8 +434,10 @@ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 		}
 	} else {
 		if (unlikely(!txqi->txq.sta &&
-			     IEEE80211_SKB_CB(skb)->flags &
-			     IEEE80211_TX_CTL_SEND_AFTER_DTIM)) {
+			     ieee80211_hw_check(&local->hw,
+						HOST_BROADCAST_PS_BUFFERING) &&
+			     ieee80211_txq_mcast_buffer(
+				     vif_to_sdata(txqi->txq.vif), skb))) {
 			set_bit(IEEE80211_TXQ_MCAST_PS, &txqi->flags);
 			if (tin->backlog_packets >= AP_MAX_BC_BUFFER)
 				drop_oldest = ieee80211_txq_dequeue_oldest(fq,
@@ -436,35 +475,16 @@ ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
 {
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(tx->skb);
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)tx->skb->data;
-	struct ieee80211_sub_if_data *sdata = tx->sdata;
-	struct ps_data *ps;
 
 	/*
 	 * broadcast/multicast frame
 	 *
 	 * If any of the associated/peer stations is in power save mode,
 	 * the frame is buffered to be sent after DTIM beacon frame.
-	 * This is done either by the hardware or us (on the interface TXQ).
+	 * Data frames go on the vif TXQ, other frames are marked
+	 * with IEEE80211_TX_CTL_SEND_AFTER_DTIM here if needed.
 	 */
-
-	/* powersaving STAs currently only in AP/VLAN/mesh mode */
-	if (tx->sdata->vif.type == NL80211_IFTYPE_AP ||
-	    tx->sdata->vif.type == NL80211_IFTYPE_AP_VLAN) {
-		if (!tx->sdata->bss)
-			return TX_CONTINUE;
-
-		ps = &tx->sdata->bss->ps;
-		sdata = container_of(tx->sdata->bss,
-				     struct ieee80211_sub_if_data, u.ap);
-	} else if (ieee80211_vif_is_mesh(&tx->sdata->vif)) {
-		ps = &tx->sdata->u.mesh.ps;
-	} else {
-		return TX_CONTINUE;
-	}
-
-
-	/* no buffering for ordered frames */
-	if (ieee80211_has_order(hdr->frame_control))
+	if (!ieee80211_sdata_ps_data(tx->sdata))
 		return TX_CONTINUE;
 
 	if (ieee80211_is_probe_req(hdr->frame_control))
@@ -473,14 +493,11 @@ ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
 	if (ieee80211_hw_check(&tx->local->hw, QUEUE_CONTROL))
 		info->hw_queue = tx->sdata->vif.cab_queue;
 
-	/* no stations in PS mode and no buffered packets */
-	if (!atomic_read(&ps->num_sta_ps) &&
-	    !(sdata->vif.txq &&
-	      test_bit(IEEE80211_TXQ_MCAST_PS,
-		       &to_txq_info(sdata->vif.txq)->flags)))
+	if (ieee80211_is_data_present(hdr->frame_control))
 		return TX_CONTINUE;
 
-	info->flags |= IEEE80211_TX_CTL_SEND_AFTER_DTIM;
+	if (ieee80211_txq_mcast_buffer(tx->sdata, tx->skb))
+		info->flags |= IEEE80211_TX_CTL_SEND_AFTER_DTIM;
 
 	return TX_CONTINUE;
 }
@@ -4079,6 +4096,21 @@ static bool ieee80211_txq_ps_tx_ok(const struct txq_info *txqi)
 	return READ_ONCE(sta->ps_release_tids) & BIT(txqi->txq.tid);
 }
 
+/*
+ * For devices buffering group addressed frames themselves, mark them
+ * for that if there are stations in powersave when they're dequeued.
+ */
+static void ieee80211_txq_mcast_ps(struct ieee80211_local *local,
+				   struct ieee80211_sub_if_data *sdata,
+				   struct sk_buff *skb)
+{
+	if (ieee80211_hw_check(&local->hw, HOST_BROADCAST_PS_BUFFERING))
+		return;
+
+	if (ieee80211_txq_mcast_buffer(sdata, skb))
+		IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_CTL_SEND_AFTER_DTIM;
+}
+
 static struct sk_buff *__ieee80211_tx_dequeue(struct ieee80211_hw *hw,
 					      struct ieee80211_txq *txq,
 					      bool ps_release)
@@ -4224,6 +4256,9 @@ begin:
 			spin_unlock_bh(&fq->lock);
 		}
 	}
+
+	if (!txq->sta)
+		ieee80211_txq_mcast_ps(local, tx.sdata, skb);
 
 	if (skb_has_frag_list(skb) &&
 	    !ieee80211_hw_check(&local->hw, TX_FRAG_LIST)) {
