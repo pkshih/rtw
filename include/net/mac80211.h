@@ -2226,7 +2226,9 @@ enum ieee80211_neg_ttlm_res {
  * @drv_priv: data area for driver use, will always be aligned to
  *	sizeof(void \*).
  * @txq: the multicast data TX queue
- * @txq_mgmt: the mgmt frame TX queue, currently only exists for NAN devices
+ * @txq_nan_dw: TX queue for NAN frames without a station, which the driver
+ *	should hold until the next discovery window (DW) or according to the
+ *	NAN schedule; only exists for NAN device interfaces
  * @offload_flags: 802.3 -> 802.11 enapsulation offload flags, see
  *	&enum ieee80211_offload_flags.
  */
@@ -2245,7 +2247,7 @@ struct ieee80211_vif {
 	u8 hw_queue[IEEE80211_NUM_ACS];
 
 	struct ieee80211_txq *txq;
-	struct ieee80211_txq *txq_mgmt;
+	struct ieee80211_txq *txq_nan_dw;
 
 	netdev_features_t netdev_features;
 	u32 driver_flags;

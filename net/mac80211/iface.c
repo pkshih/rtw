@@ -743,9 +743,9 @@ static void ieee80211_do_stop(struct ieee80211_sub_if_data *sdata, bool going_do
 	if (sdata->vif.txq)
 		ieee80211_txq_purge(sdata->local, to_txq_info(sdata->vif.txq));
 
-	if (sdata->vif.txq_mgmt)
+	if (sdata->vif.txq_nan_dw)
 		ieee80211_txq_purge(sdata->local,
-				    to_txq_info(sdata->vif.txq_mgmt));
+				    to_txq_info(sdata->vif.txq_nan_dw));
 
 	sdata->bss = NULL;
 
@@ -2488,9 +2488,9 @@ void ieee80211_if_remove(struct ieee80211_sub_if_data *sdata)
 	if (sdata->vif.txq)
 		ieee80211_txq_purge(sdata->local, to_txq_info(sdata->vif.txq));
 
-	if (sdata->vif.txq_mgmt)
+	if (sdata->vif.txq_nan_dw)
 		ieee80211_txq_purge(sdata->local,
-				    to_txq_info(sdata->vif.txq_mgmt));
+				    to_txq_info(sdata->vif.txq_nan_dw));
 
 	synchronize_rcu();
 

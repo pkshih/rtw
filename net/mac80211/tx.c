@@ -1305,7 +1305,7 @@ static struct txq_info *ieee80211_get_txq(struct ieee80211_local *local,
 		} else if ((!ieee80211_is_mgmt(hdr->frame_control) ||
 			    ieee80211_is_bufferable_mmpdu(skb)) &&
 			   !sta) {
-			txq = vif->txq_mgmt;
+			txq = vif->txq_nan_dw;
 		}
 	} else if (sta) {
 		u8 tid = skb->priority & IEEE80211_QOS_CTL_TID_MASK;
@@ -1508,7 +1508,7 @@ void ieee80211_txq_init(struct ieee80211_sub_if_data *sdata,
 		txqi->txq.tid = tid;
 
 		if (tid == IEEE80211_NUM_TIDS) {
-			sdata->vif.txq_mgmt = &txqi->txq;
+			sdata->vif.txq_nan_dw = &txqi->txq;
 			txqi->txq.ac = IEEE80211_AC_VO;
 		} else {
 			sdata->vif.txq = &txqi->txq;

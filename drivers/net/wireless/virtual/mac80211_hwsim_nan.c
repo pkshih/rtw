@@ -1197,7 +1197,7 @@ static void mac80211_hwsim_nan_resume_txqs(struct mac80211_hwsim_data *data)
 
 	/* Check if management queue can transmit */
 	if (mac80211_hwsim_nan_txq_transmitting(data->hw,
-						data->nan.device_vif->txq_mgmt))
+						data->nan.device_vif->txq_nan_dw))
 		goto resume_txqs_timer;
 
 	/* Check if any STA queue can transmit */
@@ -1253,9 +1253,9 @@ mac80211_hwsim_nan_resume_txqs_timer(struct hrtimer *timer)
 
 	/* Wake TX queue for management frames on the NAN device interface */
 	if (mac80211_hwsim_nan_txq_transmitting(data->hw,
-						data->nan.device_vif->txq_mgmt))
+						data->nan.device_vif->txq_nan_dw))
 		ieee80211_hwsim_wake_tx_queue(data->hw,
-					      data->nan.device_vif->txq_mgmt);
+					      data->nan.device_vif->txq_nan_dw);
 
 	/* Wake TX queues for all stations */
 	ieee80211_iterate_stations_atomic(data->hw,

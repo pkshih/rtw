@@ -445,8 +445,8 @@ static void mt7925_nan_dw_wcid_setup(struct mt792x_dev *dev,
 		dev_warn(dev->mt76.dev,
 			 "NAN: DW-WTBL index handoff failed (%d)\n", ret);
 
-	if (vif->txq_mgmt) {
-		mtxq = (struct mt76_txq *)vif->txq_mgmt->drv_priv;
+	if (vif->txq_nan_dw) {
+		mtxq = (struct mt76_txq *)vif->txq_nan_dw->drv_priv;
 		mtxq->wcid = idx;
 	}
 
@@ -475,8 +475,8 @@ void mt7925_nan_dw_wcid_release(struct mt792x_dev *dev,
 	if (idx <= 0 || idx >= MT792x_WTBL_STA)
 		return;
 
-	if (vif->txq_mgmt) {
-		mtxq = (struct mt76_txq *)vif->txq_mgmt->drv_priv;
+	if (vif->txq_nan_dw) {
+		mtxq = (struct mt76_txq *)vif->txq_nan_dw->drv_priv;
 		mtxq->wcid = mvif->sta.deflink.wcid.idx;
 	}
 
