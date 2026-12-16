@@ -2255,9 +2255,6 @@ static bool ieee80211_sta_ps_from_txqs(const struct sta_info *sta)
 {
 	struct ieee80211_local *local = sta->local;
 
-	if (sta->sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
-		return false;
-
 	return !local->ops->release_buffered_frames ||
 	       local->ops->allow_buffered_frames;
 }
@@ -2266,9 +2263,6 @@ static bool ieee80211_sta_ps_from_txqs(const struct sta_info *sta)
 static bool ieee80211_sta_ps_frame_ends_bu(struct sk_buff *skb)
 {
 	struct ieee80211_hdr *hdr = (void *)skb->data;
-
-	if (IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_HW_80211_ENCAP)
-		return true;
 
 	return !ieee80211_has_morefrags(hdr->frame_control);
 }
