@@ -5024,7 +5024,7 @@ static bool ieee80211_tx_pending_skb(struct ieee80211_local *local,
 		__skb_queue_tail(&skbs, skb);
 
 		hdr = (struct ieee80211_hdr *)skb->data;
-		sta = sta_info_get(sdata, hdr->addr1);
+		sta = sta_info_get_bss(sdata, hdr->addr1);
 
 		result = __ieee80211_tx(local, &skbs, sta, true);
 	}
