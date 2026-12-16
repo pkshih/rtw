@@ -2225,6 +2225,7 @@ ieee80211_sta_ps_more_data(struct sta_info *sta, u8 ignored_acs,
 			   enum ieee80211_frame_release_type reason,
 			   unsigned long driver_release_tids)
 {
+	unsigned long buffered_tids;
 	int ac;
 
 	/* If the driver has data on more than one TID then
@@ -2236,26 +2237,99 @@ ieee80211_sta_ps_more_data(struct sta_info *sta, u8 ignored_acs,
 	    hweight16(driver_release_tids) > 1)
 		return true;
 
+	buffered_tids = sta->driver_buffered_tids |
+			ieee80211_sta_txq_buffered_tids(sta);
+	buffered_tids &= ~driver_release_tids;
+
 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
 		if (ignored_acs & ieee80211_ac_to_qos_mask[ac])
 			continue;
 
 		if (!skb_queue_empty(&sta->tx_filtered[ac]) ||
-		    !skb_queue_empty(&sta->ps_tx_buf[ac]))
+		    !skb_queue_empty(&sta->ps_tx_buf[ac]) ||
+		    buffered_tids & ieee80211_tids_for_ac(ac))
 			return true;
 	}
 
 	return false;
 }
 
+static bool ieee80211_sta_ps_from_txqs(const struct sta_info *sta)
+{
+	struct ieee80211_local *local = sta->local;
+
+	if (sta->sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
+		return false;
+
+	return !local->ops->release_buffered_frames ||
+	       local->ops->allow_buffered_frames;
+}
+
+/* multiple fragments count as a single buffer unit (BU) */
+static bool ieee80211_sta_ps_frame_ends_bu(struct sk_buff *skb)
+{
+	struct ieee80211_hdr *hdr = (void *)skb->data;
+
+	if (IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_HW_80211_ENCAP)
+		return true;
+
+	return !ieee80211_has_morefrags(hdr->frame_control);
+}
+
+static int ieee80211_sta_ps_dequeue_txqs(const struct sta_info *sta,
+					 unsigned long tids, int n_frames,
+					 struct sk_buff_head *frames)
+{
+	struct ieee80211_local *local = sta->local;
+
+	local_bh_disable();
+	rcu_read_lock();
+
+	while (n_frames > 0 && tids) {
+		int tid = find_highest_prio_tid(tids);
+		struct txq_info *txq;
+		struct sk_buff *skb;
+
+		txq = to_txq_info(sta->sta.txq[tid]);
+		skb = ieee80211_tx_dequeue_ps_release(local, txq);
+		if (!skb) {
+			tids &= ~BIT(tid);
+			continue;
+		}
+
+		__skb_queue_tail(frames, skb);
+		if (ieee80211_sta_ps_frame_ends_bu(skb))
+			n_frames--;
+	}
+
+	rcu_read_unlock();
+	local_bh_enable();
+
+	return n_frames;
+}
+
+static int ieee80211_sta_ps_dequeue(struct sk_buff_head *queue, int n_frames,
+				    struct sk_buff_head *frames)
+{
+	struct sk_buff *skb;
+
+	while (n_frames > 0 && (skb = skb_dequeue(queue))) {
+		__skb_queue_tail(frames, skb);
+		n_frames--;
+	}
+
+	return n_frames;
+}
+
 static void
 ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 			    enum ieee80211_frame_release_type reason,
 			    struct sk_buff_head *frames,
-			    unsigned long txq_buffered_tids,
 			    unsigned long *driver_release_tids)
 {
+	unsigned long txq_buffered_tids = ieee80211_sta_txq_buffered_tids(sta);
 	struct ieee80211_sub_if_data *sdata = sta->sdata;
+	bool from_txqs = ieee80211_sta_ps_from_txqs(sta);
 	struct ieee80211_local *local = sdata->local;
 	int ac;
 
@@ -2274,25 +2348,27 @@ ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 		if (skb_queue_empty(frames)) {
 			*driver_release_tids |=
 				sta->driver_buffered_tids & tids;
-			*driver_release_tids |= txq_buffered_tids & tids;
+			if (!from_txqs)
+				*driver_release_tids |= txq_buffered_tids & tids;
 		}
 
 		if (!*driver_release_tids) {
-			struct sk_buff *skb;
+			int remaining;
 
-			while (n_frames > 0) {
-				skb = skb_dequeue(&sta->tx_filtered[ac]);
-				if (!skb) {
-					skb = skb_dequeue(
-						&sta->ps_tx_buf[ac]);
-					if (skb)
-						local->total_ps_buffered--;
-				}
-				if (!skb)
-					break;
-				n_frames--;
-				__skb_queue_tail(frames, skb);
+			n_frames = ieee80211_sta_ps_dequeue(&sta->tx_filtered[ac],
+							    n_frames, frames);
+			if (from_txqs) {
+				unsigned long txq_tids = txq_buffered_tids & tids;
+				n_frames = ieee80211_sta_ps_dequeue_txqs(sta,
+									 txq_tids,
+									 n_frames,
+									 frames);
 			}
+
+			remaining = n_frames;
+			n_frames = ieee80211_sta_ps_dequeue(&sta->ps_tx_buf[ac],
+							    n_frames, frames);
+			local->total_ps_buffered -= remaining - n_frames;
 		}
 
 		/* If we have more frames buffered on this AC, then abort the
@@ -2301,6 +2377,10 @@ ieee80211_sta_ps_get_frames(struct sta_info *sta, int n_frames, u8 ignored_acs,
 		 */
 		if (!skb_queue_empty(&sta->tx_filtered[ac]) ||
 		    !skb_queue_empty(&sta->ps_tx_buf[ac]))
+			break;
+
+		if (from_txqs &&
+		    ieee80211_sta_txq_buffered_tids(sta) & tids)
 			break;
 	}
 }
@@ -2322,9 +2402,7 @@ ieee80211_sta_ps_deliver_response(struct sta_info *sta,
 	__skb_queue_head_init(&frames);
 
 	ieee80211_sta_ps_get_frames(sta, n_frames, ignored_acs, reason,
-				    &frames,
-				    ieee80211_sta_txq_buffered_tids(sta),
-				    &driver_release_tids);
+				    &frames, &driver_release_tids);
 
 	more_data = ieee80211_sta_ps_more_data(sta, ignored_acs, reason, driver_release_tids);
 

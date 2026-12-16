@@ -3918,8 +3918,9 @@ static bool ieee80211_drop_unauth_port(struct ieee80211_tx_data *tx)
 	return true;
 }
 
-struct sk_buff *ieee80211_tx_dequeue(struct ieee80211_hw *hw,
-				     struct ieee80211_txq *txq)
+static struct sk_buff *__ieee80211_tx_dequeue(struct ieee80211_hw *hw,
+					      struct ieee80211_txq *txq,
+					      bool ps_release)
 {
 	struct ieee80211_local *local = hw_to_local(hw);
 	struct txq_info *txqi = container_of(txq, struct txq_info, txq);
@@ -3937,13 +3938,17 @@ struct sk_buff *ieee80211_tx_dequeue(struct ieee80211_hw *hw,
 
 	WARN_ON_ONCE(softirq_count() == 0);
 
-	if (!ieee80211_txq_airtime_check(hw, txq))
+	if (!ps_release && !ieee80211_txq_airtime_check(hw, txq))
 		return NULL;
 
 begin:
-	spin_lock_irqsave(&local->queue_stop_reason_lock, flags);
-	q_stopped = local->queue_stop_reasons[q];
-	spin_unlock_irqrestore(&local->queue_stop_reason_lock, flags);
+	if (ps_release) {
+		q_stopped = false;
+	} else {
+		spin_lock_irqsave(&local->queue_stop_reason_lock, flags);
+		q_stopped = local->queue_stop_reasons[q];
+		spin_unlock_irqrestore(&local->queue_stop_reason_lock, flags);
+	}
 
 	if (unlikely(q_stopped)) {
 		/* mark for waking later */
@@ -4110,7 +4115,19 @@ out:
 
 	return skb;
 }
+
+struct sk_buff *ieee80211_tx_dequeue(struct ieee80211_hw *hw,
+				     struct ieee80211_txq *txq)
+{
+	return __ieee80211_tx_dequeue(hw, txq, false);
+}
 EXPORT_SYMBOL(ieee80211_tx_dequeue);
+
+struct sk_buff *ieee80211_tx_dequeue_ps_release(struct ieee80211_local *local,
+						struct txq_info *txqi)
+{
+	return __ieee80211_tx_dequeue(&local->hw, &txqi->txq, true);
+}
 
 static inline s32 ieee80211_sta_deficit(struct sta_info *sta, u8 ac)
 {
