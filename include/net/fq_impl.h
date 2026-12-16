@@ -87,9 +87,14 @@ static int fq_flow_drop(struct fq *fq, struct fq_flow *flow,
 	return packets;
 }
 
+/*
+ * Dequeue the next packet from the tin; if @flowp isn't %NULL
+ * set it to the flow for use with fq_flow_dequeue_next().
+ */
 static struct sk_buff *fq_tin_dequeue(struct fq *fq,
 				      struct fq_tin *tin,
-				      fq_tin_dequeue_t dequeue_func)
+				      fq_tin_dequeue_t dequeue_func,
+				      struct fq_flow **flowp)
 {
 	struct fq_flow *flow;
 	struct list_head *head;
@@ -126,6 +131,33 @@ begin:
 		}
 		goto begin;
 	}
+
+	flow->deficit -= skb->len;
+	tin->tx_bytes += skb->len;
+	tin->tx_packets++;
+
+	if (flowp)
+		*flowp = flow;
+
+	return skb;
+}
+
+/*
+ * Dequeue another packet from the flow that fq_tin_dequeue() returned,
+ * e.g. to aggregate packets.
+ *
+ * Note: If the lock was released between calls, the caller must check
+ *	 that flow->tin is still the same tin.
+ */
+static struct sk_buff *fq_flow_dequeue_next(struct fq *fq,
+					    struct fq_flow *flow)
+{
+	struct fq_tin *tin = flow->tin;
+	struct sk_buff *skb;
+
+	skb = fq_flow_dequeue(fq, flow);
+	if (!skb)
+		return NULL;
 
 	flow->deficit -= skb->len;
 	tin->tx_bytes += skb->len;

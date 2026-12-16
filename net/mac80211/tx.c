@@ -4242,7 +4242,7 @@ begin:
 		if (unlikely(test_bit(IEEE80211_TXQ_STOP, &txqi->flags)))
 			goto out;
 
-		skb = fq_tin_dequeue(fq, tin, fq_tin_dequeue_func);
+		skb = fq_tin_dequeue(fq, tin, fq_tin_dequeue_func, NULL);
 	}
 
 	if (!skb)
