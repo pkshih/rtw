@@ -1515,6 +1515,33 @@ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 		sta_info_recalc_tim(sta);
 }
 
+bool ieee80211_txq_queue_filtered(struct ieee80211_local *local,
+				  struct txq_info *txqi, struct sk_buff *skb)
+{
+	struct sk_buff *iter, *pos = (struct sk_buff *)&txqi->frags;
+	unsigned int n_filtered = 0;
+	struct fq *fq = &local->fq;
+	bool ret = false;
+
+	spin_lock_bh(&fq->lock);
+	skb_queue_walk(&txqi->frags, iter) {
+		if (!(IEEE80211_SKB_CB(iter)->flags &
+		      IEEE80211_TX_INTFL_RETRANSMISSION)) {
+			pos = iter;
+			break;
+		}
+		n_filtered++;
+	}
+
+	if (n_filtered < STA_MAX_TX_BUFFER) {
+		__skb_queue_before(&txqi->frags, pos, skb);
+		ret = true;
+	}
+	spin_unlock_bh(&fq->lock);
+
+	return ret;
+}
+
 static bool fq_vlan_filter_func(struct fq *fq, struct fq_tin *tin,
 				struct fq_flow *flow, struct sk_buff *skb,
 				void *data)
@@ -4065,6 +4092,16 @@ begin:
 			I802_DEBUG_INC(local->tx_handlers_drop_unauth_port);
 			ieee80211_free_txskb(&local->hw, skb);
 			goto begin;
+		}
+
+		/*
+		 * First transmitted frame clears filter. The non-atomic check
+		 * is first since it's very unlikely.
+		 */
+		if (unlikely(test_sta_flag(tx.sta, WLAN_STA_CLEAR_PS_FILT)) &&
+		    test_and_clear_sta_flag(tx.sta, WLAN_STA_CLEAR_PS_FILT)) {
+			info->flags |= IEEE80211_TX_CTL_CLEAR_PS_FILT;
+			ieee80211_check_fast_xmit(tx.sta);
 		}
 	}
 

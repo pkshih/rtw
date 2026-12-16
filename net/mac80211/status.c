@@ -47,6 +47,8 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 {
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 	struct ieee80211_hdr *hdr = (void *)skb->data;
+	struct txq_info *txqi = NULL;
+	u32 ctrl_flags, flags;
 	int ac;
 
 	if (info->flags & (IEEE80211_TX_CTL_NO_PS_BUFFER |
@@ -55,6 +57,19 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 		ieee80211_free_txskb(&local->hw, skb);
 		return;
 	}
+
+	if (ieee80211_is_data_present(hdr->frame_control) && sta->uploaded) {
+		u8 tid = skb->priority & IEEE80211_QOS_CTL_TID_MASK;
+
+		if (sta->sta.txq[tid])
+			txqi = to_txq_info(sta->sta.txq[tid]);
+	}
+
+	/* keep these flags across another trip through the TXQ */
+	ctrl_flags = info->control.flags & IEEE80211_TX_CTRL_PORT_CTRL_PROTO;
+	flags = info->flags & IEEE80211_TX_CTL_NO_ACK;
+	if (!(hdr->seq_ctrl & cpu_to_le16(IEEE80211_SCTL_FRAG)))
+		flags |= IEEE80211_TX_CTL_FIRST_FRAGMENT;
 
 	/*
 	 * This skb 'survived' a round-trip through the driver, and
@@ -71,6 +86,10 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 	info->control.flags |= IEEE80211_TX_INTCFL_NEED_TXPROCESSING;
 	info->flags |= IEEE80211_TX_INTFL_RETRANSMISSION;
 	info->flags &= ~IEEE80211_TX_TEMPORARY_FLAGS;
+	if (txqi) {
+		info->control.flags |= ctrl_flags;
+		info->flags |= flags;
+	}
 
 	sta->deflink.status_stats.filtered++;
 
@@ -142,6 +161,38 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 	 *      changes before calling TX status events if ordering can be
 	 *	unknown.
 	 */
+	if (txqi) {
+		if (!test_sta_flag(sta, WLAN_STA_PS_STA)) {
+			if (info->flags & IEEE80211_TX_INTFL_RETRIED)
+				goto drop;
+			info->flags |= IEEE80211_TX_INTFL_RETRIED;
+		}
+
+		if (!ieee80211_txq_queue_filtered(local, txqi, skb))
+			goto drop;
+
+		/*
+		 * ieee80211_sta_ps_deliver_wakeup() either sees the frame
+		 * and wakes the TXQ, or this code sees it awake and does
+		 */
+		smp_mb();
+
+		if (test_sta_flag(sta, WLAN_STA_PS_STA)) {
+			sta_info_recalc_tim(sta);
+
+			if (!timer_pending(&local->sta_cleanup))
+				mod_timer(&local->sta_cleanup,
+					  round_jiffies(jiffies +
+							STA_INFO_CLEANUP_INTERVAL));
+		} else {
+			/* avoid recursive driver calls */
+			ieee80211_schedule_txq(&local->hw, &txqi->txq);
+			set_bit(IEEE80211_TXQ_DIRTY, &txqi->flags);
+			tasklet_schedule(&local->wake_txqs_tasklet);
+		}
+		return;
+	}
+
 	if (test_sta_flag(sta, WLAN_STA_PS_STA) &&
 	    skb_queue_len(&sta->tx_filtered[ac]) < STA_MAX_TX_BUFFER) {
 		skb_queue_tail(&sta->tx_filtered[ac], skb);
@@ -162,9 +213,10 @@ static void ieee80211_handle_filtered_frame(struct ieee80211_local *local,
 		return;
 	}
 
+drop:
 	ps_dbg_ratelimited(sta->sdata,
 			   "dropped TX filtered frame, queue_len=%d PS=%d @%lu\n",
-			   skb_queue_len(&sta->tx_filtered[ac]),
+			   txqi ? -1 : skb_queue_len(&sta->tx_filtered[ac]),
 			   !!test_sta_flag(sta, WLAN_STA_PS_STA), jiffies);
 	ieee80211_free_txskb(&local->hw, skb);
 }

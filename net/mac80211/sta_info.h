@@ -667,7 +667,9 @@ struct ieee80211_sta_removed_link_stats {
  * @tx_filtered: buffers (per AC) of frames we already tried to
  *	transmit but were filtered by hardware due to STA having
  *	entered power saving state, these are also delivered to
- *	the station when it leaves powersave or polls for frames
+ *	the station when it leaves powersave or polls for frames.
+ *	Only used for frames not on a TID TXQ, filtered data frames
+ *	are put back onto the frags queue of their TXQ instead.
  * @driver_buffered_tids: bitmap of TIDs the driver has data buffered on
  * @ps_release_tids: TIDs for which the driver can dequeue from TXQs
  *	during release_buffered_frames(), only non-zero during that

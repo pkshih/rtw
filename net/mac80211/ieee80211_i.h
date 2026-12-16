@@ -988,7 +988,8 @@ enum txq_info_flags {
  * @tin: contains packets split into multiple flows
  * @def_cvars: codel vars for the @tin's default_flow
  * @cstats: code statistics for this queue
- * @frags: used to keep fragments created after dequeue
+ * @frags: used to keep fragments created after dequeue, and frames that
+ *	were filtered by the device (queued before the fragments)
  * @schedule_order: used with ieee80211_local->active_txqs
  * @schedule_round: counter to prevent infinite loops on TXQ scheduling
  * @flags: TXQ flags from &enum txq_info_flags
@@ -2793,6 +2794,8 @@ struct sk_buff *ieee80211_tx_dequeue_ps_release(struct ieee80211_local *local,
 						struct txq_info *txqi);
 void ieee80211_txq_ps_backlog_start(struct ieee80211_local *local,
 				    struct txq_info *txqi);
+bool ieee80211_txq_queue_filtered(struct ieee80211_local *local,
+				  struct txq_info *txqi, struct sk_buff *skb);
 void ieee80211_txq_purge(struct ieee80211_local *local,
 			 struct txq_info *txqi);
 void ieee80211_purge_sta_txqs(struct sta_info *sta);

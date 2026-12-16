@@ -371,6 +371,11 @@ static void ieee80211_ba_session_process(struct sta_info *sta, bool rcu_done)
 			/* Allow only frags to be dequeued */
 			set_bit(IEEE80211_TXQ_STOP, &txqi->flags);
 
+			/*
+			 * Fragments and filtered frames (which already have a
+			 * sequence number) must be out before aggregation
+			 * starts, otherwise they'd be sent as part of it.
+			 */
 			if (!skb_queue_empty(&txqi->frags)) {
 				/* Fragmented Tx is ongoing, wait for it to
 				 * finish. Reschedule worker to retry later.
