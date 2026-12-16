@@ -4127,6 +4127,7 @@ static void ieee80211_txq_mcast_ps(struct ieee80211_local *local,
 static struct sk_buff *__ieee80211_tx_dequeue(struct ieee80211_hw *hw,
 					      struct ieee80211_txq *txq,
 					      bool ps_release)
+	__must_hold_shared(RCU)
 {
 	struct ieee80211_local *local = hw_to_local(hw);
 	struct txq_info *txqi = container_of(txq, struct txq_info, txq);
@@ -4340,6 +4341,7 @@ out:
 
 struct sk_buff *ieee80211_tx_dequeue(struct ieee80211_hw *hw,
 				     struct ieee80211_txq *txq)
+	__must_hold_shared(RCU)
 {
 	return __ieee80211_tx_dequeue(hw, txq, false);
 }
@@ -4347,6 +4349,7 @@ EXPORT_SYMBOL(ieee80211_tx_dequeue);
 
 struct sk_buff *ieee80211_tx_dequeue_ps_release(struct ieee80211_local *local,
 						struct txq_info *txqi)
+	__must_hold_shared(RCU)
 {
 	struct ieee80211_txq *txq = &txqi->txq;
 	struct sk_buff *skb;

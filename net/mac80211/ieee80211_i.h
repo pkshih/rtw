@@ -2789,7 +2789,8 @@ void ieee80211_txq_init(struct ieee80211_sub_if_data *sdata,
 			struct sta_info *sta,
 			struct txq_info *txq, int tid);
 struct sk_buff *ieee80211_tx_dequeue_ps_release(struct ieee80211_local *local,
-						struct txq_info *txqi);
+						struct txq_info *txqi)
+	__must_hold_shared(RCU);
 void ieee80211_txq_ps_backlog_start(struct ieee80211_local *local,
 				    struct txq_info *txqi);
 unsigned int ieee80211_txq_expire(struct ieee80211_local *local,

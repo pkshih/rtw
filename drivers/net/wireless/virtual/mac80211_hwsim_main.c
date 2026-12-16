@@ -2318,6 +2318,7 @@ static void mac80211_hwsim_tx(struct ieee80211_hw *hw,
 
 void ieee80211_hwsim_wake_tx_queue(struct ieee80211_hw *hw,
 				   struct ieee80211_txq *txq)
+	__must_hold_shared(RCU)
 {
 	struct ieee80211_tx_control control = {
 		.sta = txq->sta,
