@@ -673,7 +673,8 @@ ieee80211_select_key_8023(struct ieee80211_tx_data *tx)
 	if (!tx->key)
 		return TX_CONTINUE;
 
-	if (unlikely(tx->key->flags & KEY_FLAG_TAINTED))
+	if (unlikely(tx->key->flags & KEY_FLAG_TAINTED &&
+		     !(info->control.flags & IEEE80211_TX_CTRL_PORT_CTRL_PROTO)))
 		return TX_DROP;
 
 	if (tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)
@@ -3904,16 +3905,76 @@ static bool ieee80211_xmit_fast_queue(struct ieee80211_sub_if_data *sdata,
 	return ieee80211_queue_skb(sdata->local, sdata, sta, skb);
 }
 
+static void ieee80211_tx_mark_ba_session_used(const struct sta_info *sta,
+					      struct sk_buff *skb)
+{
+	u8 tid = skb->priority & IEEE80211_QOS_CTL_TAG1D_MASK;
+	struct tid_ampdu_tx *tid_tx;
+
+	tid_tx = rcu_dereference(sta->ampdu_mlme.tid_tx[tid]);
+	if (tid_tx && tid_tx->timeout)
+		tid_tx->last_tx = jiffies;
+}
+
+/* full handling, for frames that fast-xmit doesn't apply to */
+static void ieee80211_xmit_queue_full(struct ieee80211_sub_if_data *sdata,
+				      struct sta_info *sta,
+				      struct sk_buff *skb,
+				      u32 info_flags, u32 ctrl_flags)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	struct ieee80211_sub_if_data *ap_sdata = sdata;
+	struct ieee80211_local *local = sdata->local;
+	struct ieee80211_chanctx_conf *chanctx_conf;
+
+	memset(info, 0, sizeof(*info));
+	info->control.vif = &sdata->vif;
+	info->flags = info_flags | IEEE80211_TX_CTL_FIRST_FRAGMENT |
+		      IEEE80211_TX_INTFL_NEED_80211_ENCAP;
+	info->control.flags = ctrl_flags;
+
+	if (sdata->vif.type == NL80211_IFTYPE_NAN_DATA) {
+		/* NAN operates on multiple bands */
+		info->band = NUM_NL80211_BANDS;
+	} else if (!ieee80211_vif_is_mld(&sdata->vif)) {
+		/* MLD transmissions must not rely on the band */
+		if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN)
+			ap_sdata = container_of(sdata->bss,
+						struct ieee80211_sub_if_data,
+						u.ap);
+		chanctx_conf =
+			rcu_dereference(ap_sdata->vif.bss_conf.chanctx_conf);
+		if (unlikely(!chanctx_conf))
+			goto free;
+		info->band = chanctx_conf->def.chan->band;
+	}
+
+	ieee80211_tx_set_ctrl_port_flags(sdata, skb);
+
+	if (unlikely(sk_requests_wifi_status(skb->sk)))
+		ieee80211_store_ack_skb(local, skb, 0);
+
+#ifdef CONFIG_MAC80211_DEBUGFS
+	if (local->force_tx_status)
+		info->flags |= IEEE80211_TX_CTL_REQ_TX_STATUS;
+#endif
+
+	ieee80211_tx_dynamic_ps(sdata, skb);
+	ieee80211_tx_mark_ba_session_used(sta, skb);
+
+	if (ieee80211_queue_skb(local, sdata, sta, skb))
+		return;
+free:
+	ieee80211_free_txskb(&local->hw, skb);
+}
+
 static bool ieee80211_xmit_fast(struct ieee80211_sub_if_data *sdata,
 				struct sta_info *sta,
 				struct ieee80211_fast_tx *fast_tx,
 				struct sk_buff *skb)
 {
 	u16 ethertype = (skb->data[12] << 8) | skb->data[13];
-	struct ieee80211_hdr *hdr = (void *)fast_tx->hdr;
-	struct tid_ampdu_tx *tid_tx = NULL;
 	struct sk_buff *next;
-	u8 tid;
 
 	/* control port protocol needs a lot of special handling */
 	if (cpu_to_be16(ethertype) == sdata->control_port_protocol)
@@ -3927,16 +3988,7 @@ static bool ieee80211_xmit_fast(struct ieee80211_sub_if_data *sdata,
 	if (sk_requests_wifi_status(skb->sk))
 		return false;
 
-	if (hdr->frame_control & cpu_to_le16(IEEE80211_STYPE_QOS_DATA)) {
-		tid = skb->priority & IEEE80211_QOS_CTL_TAG1D_MASK;
-		tid_tx = rcu_dereference(sta->ampdu_mlme.tid_tx[tid]);
-		if (tid_tx) {
-			if (!test_bit(HT_AGG_STATE_OPERATIONAL, &tid_tx->state))
-				return false;
-			if (tid_tx->timeout)
-				tid_tx->last_tx = jiffies;
-		}
-	}
+	ieee80211_tx_mark_ba_session_used(sta, skb);
 
 	/* after this point (skb is modified) we cannot return false */
 	skb = ieee80211_tx_skb_fixup(skb, ieee80211_sdata_netdev_features(sdata));
@@ -4048,10 +4100,23 @@ static bool ieee80211_amsdu_subframe(struct ieee80211_local *local,
 
 static bool ieee80211_can_use_fast_xmit(struct sk_buff *skb)
 {
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 	u16 ethertype = (skb->data[12] << 8) | skb->data[13];
 
 	/* length "ethertype" doesn't go with RFC 1042 header */
-	return ethertype >= ETH_P_802_3_MIN;
+	if (ethertype < ETH_P_802_3_MIN)
+		return false;
+
+	return !(info->control.flags & IEEE80211_TX_CTRL_PORT_CTRL_PROTO);
+}
+
+/* don't aggregate frames with status request */
+static bool ieee80211_tx_needs_own_status(struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+
+	return info->status_data_idr ||
+	       info->flags & IEEE80211_TX_INTFL_MLME_CONN_TX;
 }
 
 static void ieee80211_tx_build_amsdu(const struct ieee80211_tx_data *tx,
@@ -4075,11 +4140,7 @@ static void ieee80211_tx_build_amsdu(const struct ieee80211_tx_data *tx,
 	if (!flow || !ieee80211_hw_check(&local->hw, TX_AMSDU) ||
 	    !(hdr->frame_control & cpu_to_le16(IEEE80211_STYPE_QOS_DATA)) ||
 	    test_bit(IEEE80211_TXQ_NO_AMSDU, &txqi->flags) ||
-	    skb_is_gso(head))
-		return;
-
-	/* don't aggregate frames with status request */
-	if (IEEE80211_SKB_CB(head)->status_data_idr)
+	    skb_is_gso(head) || ieee80211_tx_needs_own_status(head))
 		return;
 
 	if (sta->sta.cur->max_rc_amsdu_len)
@@ -4118,7 +4179,7 @@ static void ieee80211_tx_build_amsdu(const struct ieee80211_tx_data *tx,
 		info = IEEE80211_SKB_CB(skb);
 		if (!(info->flags & IEEE80211_TX_INTFL_NEED_80211_ENCAP) ||
 		    !ieee80211_can_use_fast_xmit(skb) ||
-		    info->status_data_idr || skb_is_gso(skb))
+		    ieee80211_tx_needs_own_status(skb) || skb_is_gso(skb))
 			break;
 
 		if (len + pad + skb->len + sizeof(rfc1042_header) + 2 >
@@ -4203,14 +4264,12 @@ static void ieee80211_8023_tx_stats(struct sta_info *sta, struct sk_buff *skb)
 	}
 }
 
-static void ieee80211_set_hw_encap(struct ieee80211_tx_data *tx,
-				   struct ieee80211_txq *txq)
+static void ieee80211_set_hw_encap(const struct ieee80211_tx_data *tx)
 {
 	struct sk_buff *skb = tx->skb;
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 
 	info->control.flags |= IEEE80211_TX_CTRL_MLO_LINK_UNSPEC;
-	info->hw_queue = txq->vif->hw_queue[skb_get_queue_mapping(skb)];
 
 	ieee80211_8023_tx_stats(tx->sta, skb);
 }
@@ -4251,16 +4310,24 @@ static int ieee80211_txq_build_hdr(struct ieee80211_tx_data *tx,
 		}
 		info->control.flags |= IEEE80211_TX_CTRL_FAST_XMIT;
 		ieee80211_tx_build_amsdu(tx, txqi, flow, fast_tx);
-		return 0;
+	} else {
+		skb = ieee80211_build_hdr(sdata, skb, tx->sta);
+		if (IS_ERR(skb))
+			return PTR_ERR(skb);
+
+		if (ieee80211_tx_resize(sdata, skb)) {
+			ieee80211_free_txskb(&tx->local->hw, skb);
+			return -ENOMEM;
+		}
+
+		ieee80211_set_qos_hdr(sdata, skb);
+		dev_sw_netstats_tx_add(skb->dev, 1, skb->len);
+		tx->skb = skb;
 	}
 
-	skb = ieee80211_build_hdr(sdata, skb, tx->sta);
-	if (IS_ERR(skb))
-		return PTR_ERR(skb);
+	if (skb->len + FCS_LEN <= tx->local->hw.wiphy->frag_threshold)
+		info->flags |= IEEE80211_TX_CTL_DONTFRAG;
 
-	ieee80211_set_qos_hdr(sdata, skb);
-	dev_sw_netstats_tx_add(skb->dev, 1, skb->len);
-	tx->skb = skb;
 	return 0;
 }
 
@@ -4376,8 +4443,10 @@ begin:
 				IEEE80211_TX_CTL_DONTFRAG);
 
 	if (info->flags & IEEE80211_TX_INTFL_NEED_80211_ENCAP) {
+		info->hw_queue = vif->hw_queue[skb_get_queue_mapping(skb)];
+
 		if (ieee80211_hw_can_encap(&tx, ps_release))
-			ieee80211_set_hw_encap(&tx, txq);
+			ieee80211_set_hw_encap(&tx);
 		else if (ieee80211_txq_build_hdr(&tx, txqi, flow))
 			goto begin;
 		skb = tx.skb;
@@ -4821,6 +4890,7 @@ void __ieee80211_subif_start_xmit(struct sk_buff *skb,
 	struct sta_info *sta;
 	struct sk_buff *next;
 	bool group_addressed;
+	bool queue_ethernet;
 	int len = skb->len;
 
 	if (unlikely(!ieee80211_sdata_running(sdata) || skb->len < ETH_HLEN)) {
@@ -4858,6 +4928,10 @@ void __ieee80211_subif_start_xmit(struct sk_buff *skb,
 			goto out;
 	}
 
+	queue_ethernet = sta && sta->uploaded &&
+			 test_sta_flag(sta, WLAN_STA_ASSOC) &&
+			 !ieee80211_vif_is_mesh(&sdata->vif);
+
 	/* the frame could be fragmented, software-encrypted, and other
 	 * things so we cannot really handle checksum or GSO offload.
 	 * fix it up in software before we handle anything else.
@@ -4878,6 +4952,12 @@ void __ieee80211_subif_start_xmit(struct sk_buff *skb,
 		if (unlikely(!skb)) {
 			kfree_skb_list(next);
 			goto out;
+		}
+
+		if (queue_ethernet) {
+			ieee80211_xmit_queue_full(sdata, sta, skb, info_flags,
+						  ctrl_flags);
+			continue;
 		}
 
 		info = IEEE80211_SKB_CB(skb);
