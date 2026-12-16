@@ -471,10 +471,7 @@ static void mps_frame_deliver(struct sta_info *sta, int n_frames)
 
 	txq_buffered_tids = ieee80211_sta_txq_buffered_tids(sta);
 
-	/*
-	 * collect frame(s) from buffers, frames on the TXQs were queued
-	 * before those on the PS buffer
-	 */
+	/* collect frame(s) from buffers */
 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
 		while (n_frames > 0 &&
 		       (skb = skb_dequeue(&sta->tx_filtered[ac]))) {
@@ -486,15 +483,7 @@ static void mps_frame_deliver(struct sta_info *sta, int n_frames)
 				txq_buffered_tids & ieee80211_tids_for_ac(ac),
 				n_frames, &frames);
 
-		while (n_frames > 0 &&
-		       (skb = skb_dequeue(&sta->ps_tx_buf[ac]))) {
-			local->total_ps_buffered--;
-			n_frames--;
-			__skb_queue_tail(&frames, skb);
-		}
-
-		if (!skb_queue_empty(&sta->tx_filtered[ac]) ||
-		    !skb_queue_empty(&sta->ps_tx_buf[ac]))
+		if (!skb_queue_empty(&sta->tx_filtered[ac]))
 			more_data = true;
 	}
 
@@ -617,8 +606,7 @@ void ieee80211_mps_frame_release(struct sta_info *sta,
 
 	if (!test_sta_flag(sta, WLAN_STA_MPSP_OWNER)) {
 		for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
-			buffer_local += skb_queue_len(&sta->ps_tx_buf[ac]) +
-					skb_queue_len(&sta->tx_filtered[ac]);
+			buffer_local += skb_queue_len(&sta->tx_filtered[ac]);
 		if (ieee80211_sta_txq_buffered_tids(sta))
 			buffer_local++;
 	}

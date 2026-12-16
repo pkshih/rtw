@@ -45,7 +45,7 @@ struct ieee80211_mesh_fast_tx;
  * associated stations are using power saving. */
 #define AP_MAX_BC_BUFFER 128
 
-/* Maximum number of frames buffered to all STAs, including multicast frames.
+/* Maximum number of multicast frames buffered for all interfaces.
  * Note: increasing this limit increases the potential memory requirement. Each
  * frame can be up to about 2 kB long. */
 #define TOTAL_MAX_TX_BUFFER 512
@@ -1735,8 +1735,8 @@ struct ieee80211_local {
 #endif /* CONFIG_MAC80211_DEBUG_COUNTERS */
 
 
-	int total_ps_buffered; /* total number of all buffered unicast and
-				* multicast packets for power saving stations
+	int total_ps_buffered; /* total number of all buffered multicast
+				* packets for power saving stations
 				*/
 
 	bool pspolling;
@@ -2008,6 +2008,13 @@ static inline struct ieee80211_local *hw_to_local(
 static inline struct txq_info *to_txq_info(struct ieee80211_txq *txq)
 {
 	return container_of(txq, struct txq_info, txq);
+}
+
+static inline struct txq_info *sta_txqi(const struct sta_info *sta, int tid)
+{
+	if (tid == IEEE80211_NUM_TIDS)
+		return sta->mmpdu_txqi;
+	return to_txq_info(sta->sta.txq[tid]);
 }
 
 static inline bool txq_has_queue(struct ieee80211_txq *txq)

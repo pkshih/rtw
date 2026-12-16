@@ -106,13 +106,26 @@ static ssize_t sta_num_ps_buf_frames_read(struct file *file,
 					  size_t count, loff_t *ppos)
 {
 	struct sta_info *sta = file->private_data;
+	struct fq *fq = &sta->local->fq;
 	char buf[17*IEEE80211_NUM_ACS], *p = buf;
 	int ac;
 
-	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
-		p += scnprintf(p, sizeof(buf)+buf-p, "AC%d: %d\n", ac,
-			       skb_queue_len(&sta->ps_tx_buf[ac]) +
-			       skb_queue_len(&sta->tx_filtered[ac]));
+	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
+		unsigned long tids = ieee80211_tids_for_ac(ac);
+		unsigned int n = skb_queue_len(&sta->tx_filtered[ac]);
+		int tid;
+
+		spin_lock_bh(&fq->lock);
+		for_each_set_bit(tid, &tids, IEEE80211_NUM_TIDS + 1) {
+			struct txq_info *txqi = sta_txqi(sta, tid);
+
+			n += txqi->tin.backlog_packets +
+			     skb_queue_len(&txqi->frags);
+		}
+		spin_unlock_bh(&fq->lock);
+
+		p += scnprintf(p, sizeof(buf) + buf - p, "AC%d: %u\n", ac, n);
+	}
 	return simple_read_from_buffer(userbuf, count, ppos, buf, p - buf);
 }
 STA_OPS(num_ps_buf_frames);
