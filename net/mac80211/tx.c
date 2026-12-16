@@ -1380,6 +1380,55 @@ static void codel_drop_func(struct sk_buff *skb,
 	ieee80211_free_txskb(hw, skb);
 }
 
+/* bypass codel since PS can last a long time */
+static bool ieee80211_txq_codel_bypass(struct txq_info *txqi,
+				       const struct fq_flow *flow)
+{
+	struct sta_info *sta;
+	struct sk_buff *skb;
+
+	if (!txqi->txq.sta)
+		return false;
+
+	sta = container_of(txqi->txq.sta, struct sta_info, sta);
+	if (test_sta_flag(sta, WLAN_STA_PS_STA) ||
+	    test_sta_flag(sta, WLAN_STA_PS_DRIVER) ||
+	    test_sta_flag(sta, WLAN_STA_PS_DELIVER))
+		return true;
+
+	if (likely(!test_bit(IEEE80211_TXQ_PS_BACKLOG, &txqi->flags)))
+		return false;
+
+	/*
+	 * Stop treating as backlog after it cleared or after 1s
+	 * (the latter to avoid time wrap and issues from that).
+	 */
+#define IEEE80211_TXQ_MAX_PS_BACKLOG	MS2TIME(MSEC_PER_SEC)
+
+	if (!txqi->tin.backlog_packets ||
+	    codel_time_after(codel_get_time(),
+			     (codel_time_t)(txqi->ps_backlog_end +
+					    IEEE80211_TXQ_MAX_PS_BACKLOG))) {
+		clear_bit(IEEE80211_TXQ_PS_BACKLOG, &txqi->flags);
+		return false;
+	}
+
+	skb = skb_peek(&flow->queue);
+	return skb && codel_time_before(codel_skb_time_func(skb),
+					txqi->ps_backlog_end);
+}
+
+void ieee80211_txq_ps_backlog_start(struct ieee80211_local *local,
+				    struct txq_info *txqi)
+{
+	spin_lock_bh(&local->fq.lock);
+	if (txqi->tin.backlog_packets) {
+		txqi->ps_backlog_end = codel_get_time();
+		set_bit(IEEE80211_TXQ_PS_BACKLOG, &txqi->flags);
+	}
+	spin_unlock_bh(&local->fq.lock);
+}
+
 static struct sk_buff *fq_tin_dequeue_func(struct fq *fq,
 					   struct fq_tin *tin,
 					   struct fq_flow *flow)
@@ -1394,6 +1443,9 @@ static struct sk_buff *fq_tin_dequeue_func(struct fq *fq,
 	txqi = container_of(tin, struct txq_info, tin);
 	cparams = &local->cparams;
 	cstats = &txqi->cstats;
+
+	if (unlikely(ieee80211_txq_codel_bypass(txqi, flow)))
+		return fq_flow_dequeue(fq, flow);
 
 	if (flow == &tin->default_flow)
 		cvars = &txqi->def_cvars;

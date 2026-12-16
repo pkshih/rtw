@@ -2066,10 +2066,14 @@ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta)
 	/* this can be called in process context, e.g. for mesh */
 	local_bh_disable();
 	for (i = 0; i < ARRAY_SIZE(sta->sta.txq); i++) {
+		struct txq_info *txqi;
+
 		if (!sta->sta.txq[i] || !txq_has_queue(sta->sta.txq[i]))
 			continue;
 
-		schedule_and_wake_txq(local, to_txq_info(sta->sta.txq[i]));
+		txqi = to_txq_info(sta->sta.txq[i]);
+		ieee80211_txq_ps_backlog_start(local, txqi);
+		schedule_and_wake_txq(local, txqi);
 	}
 	local_bh_enable();
 
