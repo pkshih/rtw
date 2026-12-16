@@ -2042,12 +2042,15 @@ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta)
 	if (!ieee80211_hw_check(&local->hw, AP_LINK_PS))
 		drv_sta_notify(local, sdata, STA_NOTIFY_AWAKE, &sta->sta);
 
+	/* this can be called in process context, e.g. for mesh */
+	local_bh_disable();
 	for (i = 0; i < ARRAY_SIZE(sta->sta.txq); i++) {
 		if (!sta->sta.txq[i] || !txq_has_queue(sta->sta.txq[i]))
 			continue;
 
 		schedule_and_wake_txq(local, to_txq_info(sta->sta.txq[i]));
 	}
+	local_bh_enable();
 
 	skb_queue_head_init(&pending);
 
