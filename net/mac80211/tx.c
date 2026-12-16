@@ -4282,7 +4282,18 @@ EXPORT_SYMBOL(ieee80211_tx_dequeue);
 struct sk_buff *ieee80211_tx_dequeue_ps_release(struct ieee80211_local *local,
 						struct txq_info *txqi)
 {
-	return __ieee80211_tx_dequeue(&local->hw, &txqi->txq, true);
+	struct ieee80211_txq *txq = &txqi->txq;
+	struct sk_buff *skb;
+
+	skb = __ieee80211_tx_dequeue(&local->hw, txq, true);
+	if (!skb)
+		return NULL;
+
+	/* to avoid buffered MMPDUs for different ACs crossing each other */
+	skb_set_queue_mapping(skb, txq->ac);
+	IEEE80211_SKB_CB(skb)->hw_queue = txq->vif->hw_queue[txq->ac];
+
+	return skb;
 }
 
 static inline s32 ieee80211_sta_deficit(struct sta_info *sta, u8 ac)
