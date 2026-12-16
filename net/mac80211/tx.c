@@ -3572,7 +3572,7 @@ static bool ieee80211_amsdu_realloc_pad(struct ieee80211_local *local,
 }
 
 static bool ieee80211_amsdu_prepare_head(struct ieee80211_sub_if_data *sdata,
-					 struct ieee80211_fast_tx *fast_tx,
+					 const struct ieee80211_fast_tx *fast_tx,
 					 struct sk_buff *skb)
 {
 	struct ieee80211_local *local = sdata->local;
@@ -3636,152 +3636,6 @@ static bool ieee80211_amsdu_prepare_head(struct ieee80211_sub_if_data *sdata,
 	info->control.flags |= IEEE80211_TX_CTRL_AMSDU;
 
 	return true;
-}
-
-static bool ieee80211_amsdu_aggregate(struct ieee80211_sub_if_data *sdata,
-				      struct sta_info *sta,
-				      struct ieee80211_fast_tx *fast_tx,
-				      struct sk_buff *skb,
-				      const u8 *da, const u8 *sa)
-{
-	struct ieee80211_local *local = sdata->local;
-	struct fq *fq = &local->fq;
-	struct fq_tin *tin;
-	struct fq_flow *flow;
-	u8 tid = skb->priority & IEEE80211_QOS_CTL_TAG1D_MASK;
-	struct ieee80211_txq *txq = sta->sta.txq[tid];
-	struct txq_info *txqi;
-	struct sk_buff **frag_tail, *head;
-	int subframe_len = skb->len - ETH_ALEN;
-	u8 max_subframes = sta->sta.max_amsdu_subframes;
-	int max_frags = local->hw.max_tx_fragments;
-	int max_amsdu_len = sta->sta.cur->max_amsdu_len;
-	int orig_truesize;
-	u32 flow_idx;
-	__be16 len;
-	void *data;
-	bool ret = false;
-	unsigned int orig_len;
-	int n = 2, nfrags, pad = 0;
-	u16 hdrlen;
-
-	if (!ieee80211_hw_check(&local->hw, TX_AMSDU))
-		return false;
-
-	if (sdata->vif.offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
-		return false;
-
-	if (ieee80211_vif_is_mesh(&sdata->vif))
-		return false;
-
-	if (skb_is_gso(skb))
-		return false;
-
-	if (!txq)
-		return false;
-
-	txqi = to_txq_info(txq);
-	if (test_bit(IEEE80211_TXQ_NO_AMSDU, &txqi->flags))
-		return false;
-
-	if (sta->sta.cur->max_rc_amsdu_len)
-		max_amsdu_len = min_t(int, max_amsdu_len,
-				      sta->sta.cur->max_rc_amsdu_len);
-
-	if (sta->sta.cur->max_tid_amsdu_len[tid])
-		max_amsdu_len = min_t(int, max_amsdu_len,
-				      sta->sta.cur->max_tid_amsdu_len[tid]);
-
-	flow_idx = fq_flow_idx(fq, skb);
-
-	spin_lock_bh(&fq->lock);
-
-	/* TODO: Ideally aggregation should be done on dequeue to remain
-	 * responsive to environment changes.
-	 */
-
-	tin = &txqi->tin;
-	flow = fq_flow_classify(fq, tin, flow_idx, skb);
-	head = skb_peek_tail(&flow->queue);
-	if (!head || skb_is_gso(head))
-		goto out;
-
-	orig_truesize = head->truesize;
-	orig_len = head->len;
-
-	if (skb->len + head->len > max_amsdu_len)
-		goto out;
-
-	nfrags = 1 + skb_shinfo(skb)->nr_frags;
-	nfrags += 1 + skb_shinfo(head)->nr_frags;
-	frag_tail = &skb_shinfo(head)->frag_list;
-	while (*frag_tail) {
-		nfrags += 1 + skb_shinfo(*frag_tail)->nr_frags;
-		frag_tail = &(*frag_tail)->next;
-		n++;
-	}
-
-	if (max_subframes && n > max_subframes)
-		goto out;
-
-	if (max_frags && nfrags > max_frags)
-		goto out;
-
-	if (!drv_can_aggregate_in_amsdu(local, head, skb))
-		goto out;
-
-	if (!ieee80211_amsdu_prepare_head(sdata, fast_tx, head))
-		goto out;
-
-	/* If n == 2, the "while (*frag_tail)" loop above didn't execute
-	 * and  frag_tail should be &skb_shinfo(head)->frag_list.
-	 * However, ieee80211_amsdu_prepare_head() can reallocate it.
-	 * Reload frag_tail to have it pointing to the correct place.
-	 */
-	if (n == 2)
-		frag_tail = &skb_shinfo(head)->frag_list;
-
-	/*
-	 * Pad out the previous subframe to a multiple of 4 by adding the
-	 * padding to the next one, that's being added. Note that head->len
-	 * is the length of the full A-MSDU, but that works since each time
-	 * we add a new subframe we pad out the previous one to a multiple
-	 * of 4 and thus it no longer matters in the next round.
-	 */
-	hdrlen = fast_tx->hdr_len - sizeof(rfc1042_header);
-	if ((head->len - hdrlen) & 3)
-		pad = 4 - ((head->len - hdrlen) & 3);
-
-	if (!ieee80211_amsdu_realloc_pad(local, skb, sizeof(rfc1042_header) +
-						     2 + pad))
-		goto out_recalc;
-
-	ret = true;
-	data = skb_push(skb, ETH_ALEN + 2);
-	ether_addr_copy(data, da);
-	ether_addr_copy(data + ETH_ALEN, sa);
-
-	data += 2 * ETH_ALEN;
-	len = cpu_to_be16(subframe_len);
-	memcpy(data, &len, 2);
-	memcpy(data + 2, rfc1042_header, sizeof(rfc1042_header));
-
-	memset(skb_push(skb, pad), 0, pad);
-
-	head->len += skb->len;
-	head->data_len += skb->len;
-	*frag_tail = skb;
-
-out_recalc:
-	fq->memory_usage += head->truesize - orig_truesize;
-	if (head->len != orig_len) {
-		flow->backlog += head->len - orig_len;
-		tin->backlog_bytes += head->len - orig_len;
-	}
-out:
-	spin_unlock_bh(&fq->lock);
-
-	return ret;
 }
 
 /*
@@ -3947,17 +3801,12 @@ void __ieee80211_xmit_fast(struct ieee80211_sub_if_data *sdata,
 			   const u8 *da, const u8 *sa)
 {
 	struct ieee80211_local *local = sdata->local;
-	struct ieee80211_hdr *hdr = (void *)fast_tx->hdr;
 	struct ieee80211_tx_info *info;
 	struct ieee80211_tx_data tx;
 	ieee80211_tx_result r;
 
 	skb = skb_share_check(skb, GFP_ATOMIC);
 	if (unlikely(!skb))
-		return;
-
-	if ((hdr->frame_control & cpu_to_le16(IEEE80211_STYPE_QOS_DATA)) &&
-	    ieee80211_amsdu_aggregate(sdata, sta, fast_tx, skb, da, sa))
 		return;
 
 	if (ieee80211_fast_tx_encap(sdata, fast_tx, skb, da, sa))
@@ -4152,7 +4001,135 @@ static void ieee80211_txq_mcast_ps(struct ieee80211_local *local,
 		IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_CTL_SEND_AFTER_DTIM;
 }
 
-static int ieee80211_txq_build_hdr(struct ieee80211_tx_data *tx)
+static bool ieee80211_amsdu_subframe(struct ieee80211_local *local,
+				     struct sk_buff *skb, int prev_len)
+{
+	__be16 len = cpu_to_be16(skb->len - ETH_ALEN);
+	int pad = (4 - (prev_len & 3)) & 3;
+	struct ethhdr eth;
+	void *data;
+
+	if (!ieee80211_amsdu_realloc_pad(local, skb, sizeof(rfc1042_header) +
+						     2 + pad))
+		return false;
+
+	memcpy(&eth, skb->data, ETH_HLEN - 2);
+
+	data = skb_push(skb, sizeof(rfc1042_header) + 2);
+	ether_addr_copy(data, eth.h_dest);
+	ether_addr_copy(data + ETH_ALEN, eth.h_source);
+	memcpy(data + 2 * ETH_ALEN, &len, 2);
+	memcpy(data + ETH_HLEN, rfc1042_header, sizeof(rfc1042_header));
+
+	memset(skb_push(skb, pad), 0, pad);
+
+	return true;
+}
+
+static void ieee80211_tx_build_amsdu(const struct ieee80211_tx_data *tx,
+				     const struct txq_info *txqi,
+				     struct fq_flow *flow,
+				     const struct ieee80211_fast_tx *fast_tx)
+{
+	int hdrlen = fast_tx->hdr_len - sizeof(rfc1042_header);
+	struct ieee80211_hdr *hdr = (void *)fast_tx->hdr;
+	struct ieee80211_local *local = tx->local;
+	struct sta_info *sta = tx->sta;
+	struct sk_buff *head = tx->skb;
+	struct fq *fq = &local->fq;
+	struct sk_buff **frag_tail;
+	int max_frags = local->hw.max_tx_fragments;
+	u8 max_subframes = sta->sta.max_amsdu_subframes;
+	int max_amsdu_len = sta->sta.cur->max_amsdu_len;
+	int n = 1, nfrags, len;
+	u8 tid = txqi->txq.tid;
+
+	if (!flow || !ieee80211_hw_check(&local->hw, TX_AMSDU) ||
+	    !(hdr->frame_control & cpu_to_le16(IEEE80211_STYPE_QOS_DATA)) ||
+	    test_bit(IEEE80211_TXQ_NO_AMSDU, &txqi->flags) ||
+	    skb_is_gso(head))
+		return;
+
+	if (sta->sta.cur->max_rc_amsdu_len)
+		max_amsdu_len = min_t(int, max_amsdu_len,
+				      sta->sta.cur->max_rc_amsdu_len);
+
+	if (sta->sta.cur->max_tid_amsdu_len[tid])
+		max_amsdu_len = min_t(int, max_amsdu_len,
+				      sta->sta.cur->max_tid_amsdu_len[tid]);
+
+	/* the head will get an A-MSDU subframe header */
+	len = head->len + ETH_HLEN;
+	nfrags = 1 + skb_shinfo(head)->nr_frags;
+	frag_tail = &skb_shinfo(head)->frag_list;
+
+	spin_lock_bh(&fq->lock);
+
+	/* the flow may have been reused while the lock was released */
+	if (flow->tin != &txqi->tin)
+		goto out;
+
+	while (*frag_tail) {
+		nfrags += 1 + skb_shinfo(*frag_tail)->nr_frags;
+		frag_tail = &(*frag_tail)->next;
+		n++;
+	}
+
+	while (1) {
+		struct sk_buff *skb = skb_peek(&flow->queue);
+		int pad = (4 - ((len - hdrlen) & 3)) & 3;
+		struct ieee80211_tx_info *info;
+
+		if (!skb)
+			break;
+
+		info = IEEE80211_SKB_CB(skb);
+		if (!(info->flags & IEEE80211_TX_INTFL_NEED_80211_ENCAP) ||
+		    !(info->control.flags & IEEE80211_TX_CTRL_FAST_XMIT) ||
+		    skb_is_gso(skb))
+			break;
+
+		if (len + pad + skb->len + sizeof(rfc1042_header) + 2 >
+		    max_amsdu_len)
+			break;
+
+		if (max_subframes && n + 1 > max_subframes)
+			break;
+
+		if (max_frags &&
+		    nfrags + 1 + skb_shinfo(skb)->nr_frags > max_frags)
+			break;
+
+		if (!drv_can_aggregate_in_amsdu(local, head, skb))
+			break;
+
+		if (!ieee80211_amsdu_prepare_head(tx->sdata, fast_tx, head))
+			break;
+
+		skb = fq_flow_dequeue_next(fq, flow);
+
+		if (!ieee80211_amsdu_subframe(local, skb, len - hdrlen)) {
+			ieee80211_free_txskb(&local->hw, skb);
+			break;
+		}
+
+		len += skb->len;
+		nfrags += 1 + skb_shinfo(skb)->nr_frags;
+		n++;
+
+		head->len += skb->len;
+		head->data_len += skb->len;
+		*frag_tail = skb;
+		frag_tail = &skb->next;
+	}
+
+out:
+	spin_unlock_bh(&fq->lock);
+}
+
+static int ieee80211_txq_build_hdr(struct ieee80211_tx_data *tx,
+				   const struct txq_info *txqi,
+				   struct fq_flow *flow)
 	__must_hold_shared(RCU)
 {
 	const struct ieee80211_fast_tx *fast_tx;
@@ -4170,6 +4147,7 @@ static int ieee80211_txq_build_hdr(struct ieee80211_tx_data *tx)
 			ieee80211_free_txskb(&tx->local->hw, skb);
 			return -ENOMEM;
 		}
+		ieee80211_tx_build_amsdu(tx, txqi, flow, fast_tx);
 		return 0;
 	}
 
@@ -4197,6 +4175,7 @@ static struct sk_buff *__ieee80211_tx_dequeue(struct ieee80211_hw *hw,
 	struct sk_buff *skb = NULL;
 	struct fq *fq = &local->fq;
 	struct fq_tin *tin = &txqi->tin;
+	struct fq_flow *flow;
 	struct ieee80211_tx_info *info;
 	struct ieee80211_tx_data tx;
 	ieee80211_tx_result r;
@@ -4230,6 +4209,8 @@ begin:
 
 	spin_lock_bh(&fq->lock);
 
+	flow = NULL;
+
 	/* Make sure fragments stay together. */
 	skb = __skb_dequeue(&txqi->frags);
 	if (unlikely(skb)) {
@@ -4242,7 +4223,7 @@ begin:
 		if (unlikely(test_bit(IEEE80211_TXQ_STOP, &txqi->flags)))
 			goto out;
 
-		skb = fq_tin_dequeue(fq, tin, fq_tin_dequeue_func, NULL);
+		skb = fq_tin_dequeue(fq, tin, fq_tin_dequeue_func, &flow);
 	}
 
 	if (!skb)
@@ -4297,7 +4278,7 @@ begin:
 	/* the fast-xmit check here distinguishes from HW offload */
 	if (info->flags & IEEE80211_TX_INTFL_NEED_80211_ENCAP &&
 	    info->control.flags & IEEE80211_TX_CTRL_FAST_XMIT) {
-		if (ieee80211_txq_build_hdr(&tx))
+		if (ieee80211_txq_build_hdr(&tx, txqi, flow))
 			goto begin;
 		skb = tx.skb;
 		hdr = (struct ieee80211_hdr *)skb->data;
