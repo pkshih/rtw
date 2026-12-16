@@ -458,6 +458,7 @@ static void mpsp_qos_null_append(struct sta_info *sta,
 static void mps_frame_deliver(struct sta_info *sta, int n_frames)
 {
 	struct ieee80211_local *local = sta->sdata->local;
+	unsigned long txq_buffered_tids;
 	int ac;
 	struct sk_buff_head frames;
 	struct sk_buff *skb;
@@ -465,18 +466,29 @@ static void mps_frame_deliver(struct sta_info *sta, int n_frames)
 
 	skb_queue_head_init(&frames);
 
-	/* collect frame(s) from buffers */
+	if (n_frames < 0)
+		n_frames = INT_MAX;
+
+	txq_buffered_tids = ieee80211_sta_txq_buffered_tids(sta);
+
+	/*
+	 * collect frame(s) from buffers, frames on the TXQs were queued
+	 * before those on the PS buffer
+	 */
 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
-		while (n_frames != 0) {
-			skb = skb_dequeue(&sta->tx_filtered[ac]);
-			if (!skb) {
-				skb = skb_dequeue(
-					&sta->ps_tx_buf[ac]);
-				if (skb)
-					local->total_ps_buffered--;
-			}
-			if (!skb)
-				break;
+		while (n_frames > 0 &&
+		       (skb = skb_dequeue(&sta->tx_filtered[ac]))) {
+			n_frames--;
+			__skb_queue_tail(&frames, skb);
+		}
+
+		n_frames = ieee80211_sta_ps_dequeue_txqs(sta,
+				txq_buffered_tids & ieee80211_tids_for_ac(ac),
+				n_frames, &frames);
+
+		while (n_frames > 0 &&
+		       (skb = skb_dequeue(&sta->ps_tx_buf[ac]))) {
+			local->total_ps_buffered--;
 			n_frames--;
 			__skb_queue_tail(&frames, skb);
 		}
@@ -485,6 +497,9 @@ static void mps_frame_deliver(struct sta_info *sta, int n_frames)
 		    !skb_queue_empty(&sta->ps_tx_buf[ac]))
 			more_data = true;
 	}
+
+	if (ieee80211_sta_txq_buffered_tids(sta))
+		more_data = true;
 
 	/* nothing to send? -> EOSP */
 	if (skb_queue_empty(&frames)) {
@@ -599,10 +614,13 @@ void ieee80211_mps_frame_release(struct sta_info *sta,
 	    (!elems->awake_window || !get_unaligned_le16(elems->awake_window)))
 		return;
 
-	if (!test_sta_flag(sta, WLAN_STA_MPSP_OWNER))
+	if (!test_sta_flag(sta, WLAN_STA_MPSP_OWNER)) {
 		for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
 			buffer_local += skb_queue_len(&sta->ps_tx_buf[ac]) +
 					skb_queue_len(&sta->tx_filtered[ac]);
+		if (ieee80211_sta_txq_buffered_tids(sta))
+			buffer_local++;
+	}
 
 	if (!has_buffered && !buffer_local)
 		return;

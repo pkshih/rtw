@@ -1194,7 +1194,7 @@ static inline bool __bss_tim_get(u8 *tim, u16 id)
 	return tim[id / 8] & (1 << (id % 8));
 }
 
-static unsigned long ieee80211_tids_for_ac(int ac)
+unsigned long ieee80211_tids_for_ac(int ac)
 {
 	/* If we ever support TIDs > 7, this obviously needs to be adjusted */
 	switch (ac) {
@@ -1212,7 +1212,7 @@ static unsigned long ieee80211_tids_for_ac(int ac)
 	}
 }
 
-static unsigned long ieee80211_sta_txq_buffered_tids(struct sta_info *sta)
+unsigned long ieee80211_sta_txq_buffered_tids(struct sta_info *sta)
 {
 	struct fq *fq = &sta->local->fq;
 	unsigned long tids = 0;
@@ -2276,9 +2276,8 @@ static bool ieee80211_sta_ps_frame_ends_bu(struct sk_buff *skb)
 	return !ieee80211_has_morefrags(hdr->frame_control);
 }
 
-static int ieee80211_sta_ps_dequeue_txqs(const struct sta_info *sta,
-					 unsigned long tids, int n_frames,
-					 struct sk_buff_head *frames)
+int ieee80211_sta_ps_dequeue_txqs(const struct sta_info *sta, unsigned long tids,
+				  int n_frames, struct sk_buff_head *frames)
 {
 	struct ieee80211_local *local = sta->local;
 
