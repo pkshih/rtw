@@ -462,6 +462,12 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
 			return TX_CONTINUE;
 		}
 
+		/* continue and put the frame on the TXQ */
+		if (sta->uploaded &&
+		    (ieee80211_is_data_present(hdr->frame_control) ||
+		     sta->sta.txq[IEEE80211_NUM_TIDS]))
+			return TX_CONTINUE;
+
 		ps_dbg(sta->sdata, "STA %pM aid %d: PS buffer for AC %d\n",
 		       sta->sta.addr, sta->sta.aid, ac);
 		if (tx->local->total_ps_buffered >= TOTAL_MAX_TX_BUFFER)
@@ -1513,8 +1519,10 @@ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
 	}
 	spin_unlock_bh(&fq->lock);
 
-	if (sta)
+	if (sta) {
 		sta_info_recalc_tim(sta);
+		sta_info_schedule_cleanup(local);
+	}
 }
 
 bool ieee80211_txq_queue_filtered(struct ieee80211_local *local,
@@ -1542,6 +1550,67 @@ bool ieee80211_txq_queue_filtered(struct ieee80211_local *local,
 	spin_unlock_bh(&fq->lock);
 
 	return ret;
+}
+
+struct ieee80211_txq_expire_data {
+	codel_time_t now, timeout;
+};
+
+static bool ieee80211_txq_frame_expired(struct sk_buff *skb,
+					struct ieee80211_txq_expire_data *exp)
+{
+	codel_time_t enqueue_time = IEEE80211_SKB_CB(skb)->control.enqueue_time;
+
+	return codel_time_after(exp->now, enqueue_time + exp->timeout);
+}
+
+static bool fq_expire_filter_func(struct fq *fq, struct fq_tin *tin,
+				  struct fq_flow *flow, struct sk_buff *skb,
+				  void *data)
+{
+	return ieee80211_txq_frame_expired(skb, data);
+}
+
+unsigned int ieee80211_txq_expire(struct ieee80211_local *local,
+				  struct txq_info *txqi, unsigned long timeout)
+{
+	struct ieee80211_txq_expire_data exp = {
+		.now = codel_get_time(),
+		/* station controls listen interval, avoid too long timeout */
+		.timeout = min_t(u64, jiffies_to_nsecs(timeout) >> CODEL_SHIFT,
+				 S32_MAX / 2),
+	};
+	struct sk_buff_head expired;
+	struct fq *fq = &local->fq;
+	struct sk_buff *skb, *tmp;
+	unsigned int n_expired;
+
+	__skb_queue_head_init(&expired);
+
+	spin_lock_bh(&fq->lock);
+	n_expired = txqi->tin.backlog_packets;
+	fq_tin_filter(fq, &txqi->tin, fq_expire_filter_func, &exp,
+		      fq_skb_free_func);
+	n_expired -= txqi->tin.backlog_packets;
+
+	skb_queue_walk_safe(&txqi->frags, skb, tmp) {
+		/* filtered frames have no enqueue_time, expired by jiffies */
+		if (!(IEEE80211_SKB_CB(skb)->control.flags &
+		      IEEE80211_TX_INTCFL_NEED_TXPROCESSING) ||
+		    IEEE80211_SKB_CB(skb)->flags &
+		    IEEE80211_TX_INTFL_RETRANSMISSION ||
+		    !ieee80211_txq_frame_expired(skb, &exp))
+			continue;
+
+		__skb_unlink(skb, &txqi->frags);
+		__skb_queue_tail(&expired, skb);
+	}
+	spin_unlock_bh(&fq->lock);
+
+	n_expired += skb_queue_len(&expired);
+	ieee80211_purge_tx_queue(&local->hw, &expired);
+
+	return n_expired;
 }
 
 static bool fq_vlan_filter_func(struct fq *fq, struct fq_tin *tin,

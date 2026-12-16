@@ -1331,15 +1331,9 @@ void sta_info_recalc_tim(struct sta_info *sta)
 	__sta_info_recalc_tim(sta, false);
 }
 
-static bool sta_info_buffer_expired(struct sta_info *sta, struct sk_buff *skb)
+static int sta_info_buffer_timeout(struct sta_info *sta)
 {
-	struct ieee80211_tx_info *info;
 	int timeout;
-
-	if (!skb)
-		return false;
-
-	info = IEEE80211_SKB_CB(skb);
 
 	/* Timeout: (2 * listen_interval * beacon_int * 1024 / 1000000) sec */
 	timeout = (sta->listen_interval *
@@ -1347,17 +1341,31 @@ static bool sta_info_buffer_expired(struct sta_info *sta, struct sk_buff *skb)
 		   32 / 15625) * HZ;
 	if (timeout < STA_TX_BUFFER_EXPIRE)
 		timeout = STA_TX_BUFFER_EXPIRE;
-	return time_after(jiffies, info->control.jiffies + timeout);
+	return timeout;
 }
 
+static bool sta_info_buffer_expired(struct sta_info *sta, struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info;
 
-static bool sta_info_cleanup_expire_filtered_txqs(struct ieee80211_local *local,
-						  struct sta_info *sta, int ac)
+	if (!skb)
+		return false;
+
+	info = IEEE80211_SKB_CB(skb);
+
+	return time_after(jiffies,
+			  info->control.jiffies + sta_info_buffer_timeout(sta));
+}
+
+/* returns whether frames are left on the TXQs that we want to expire */
+static bool sta_info_cleanup_expire_txqs(struct ieee80211_local *local,
+					 struct sta_info *sta, int ac)
 {
 	unsigned long tids = ieee80211_tids_for_ac(ac);
 	struct sk_buff_head expired;
 	struct fq *fq = &local->fq;
-	bool have_filtered = false;
+	bool have_buffered = false;
+	unsigned int n_expired = 0;
 	int tid;
 
 	__skb_queue_head_init(&expired);
@@ -1376,7 +1384,7 @@ static bool sta_info_cleanup_expire_filtered_txqs(struct ieee80211_local *local,
 				break;
 
 			if (!sta_info_buffer_expired(sta, skb)) {
-				have_filtered = true;
+				have_buffered = true;
 				break;
 			}
 
@@ -1392,7 +1400,27 @@ static bool sta_info_cleanup_expire_filtered_txqs(struct ieee80211_local *local,
 
 	ieee80211_purge_tx_queue(&local->hw, &expired);
 
-	return have_filtered;
+	if (!test_sta_flag(sta, WLAN_STA_PS_STA) &&
+	    !test_sta_flag(sta, WLAN_STA_PS_DRIVER))
+		return have_buffered;
+
+	for_each_set_bit(tid, &tids, IEEE80211_NUM_TIDS + 1) {
+		struct txq_info *txqi = sta_txqi(sta, tid);
+
+		if (!txqi)
+			continue;
+
+		n_expired += ieee80211_txq_expire(local, txqi,
+						  sta_info_buffer_timeout(sta));
+		if (txq_has_queue(&txqi->txq))
+			have_buffered = true;
+	}
+
+	if (n_expired)
+		ps_dbg(sta->sdata, "%u buffered frames expired (STA %pM)\n",
+		       n_expired, sta->sta.addr);
+
+	return have_buffered;
 }
 
 static bool sta_info_cleanup_expire_buffered_ac(struct ieee80211_local *local,
@@ -1400,9 +1428,9 @@ static bool sta_info_cleanup_expire_buffered_ac(struct ieee80211_local *local,
 {
 	unsigned long flags;
 	struct sk_buff *skb;
-	bool have_filtered;
+	bool have_buffered;
 
-	have_filtered = sta_info_cleanup_expire_filtered_txqs(local, sta, ac);
+	have_buffered = sta_info_cleanup_expire_txqs(local, sta, ac);
 
 	/*
 	 * First check for frames that should expire on the filtered
@@ -1472,7 +1500,7 @@ static bool sta_info_cleanup_expire_buffered_ac(struct ieee80211_local *local,
 	 * used to check whether the cleanup timer still needs to run,
 	 * if there are no frames we don't need to rearm the timer.
 	 */
-	return have_filtered ||
+	return have_buffered ||
 	       !(skb_queue_empty(&sta->ps_tx_buf[ac]) &&
 		 skb_queue_empty(&sta->tx_filtered[ac]));
 }
@@ -1906,6 +1934,13 @@ void sta_info_destroy_flush(struct ieee80211_local *local)
 
 	WARN_ON(!list_empty(&local->sta_destroy_list) ||
 		!list_empty(&local->sta_destroy_new));
+}
+
+void sta_info_schedule_cleanup(struct ieee80211_local *local)
+{
+	if (!timer_pending(&local->sta_cleanup))
+		mod_timer(&local->sta_cleanup,
+			  round_jiffies(jiffies + STA_INFO_CLEANUP_INTERVAL));
 }
 
 static void sta_info_cleanup(struct timer_list *t)

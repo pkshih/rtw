@@ -1699,6 +1699,9 @@ static void sta_ps_start(struct sta_info *sta)
 	}
 
 	sta_info_recalc_tim(sta);
+
+	/* expire held frames at a regular interval */
+	sta_info_schedule_cleanup(local);
 }
 
 static void sta_ps_end(struct sta_info *sta)
