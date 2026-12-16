@@ -3772,10 +3772,16 @@ void ieee80211_purge_tx_queue(struct ieee80211_hw *hw,
  * driver is also notified of powersave transitions by calling its
  * @sta_notify callback.
  *
+ * While the station is asleep (or blocked, see below), frames that are
+ * already on its TXQs remain there: the TXQs aren't scheduled, and
+ * ieee80211_tx_dequeue() doesn't return frames from them, except when
+ * they're released as described below.
+ *
  * When the station is asleep, it has three choices: it can wake up,
  * it can PS-Poll, or it can possibly start a uAPSD service period.
  * Waking up is implemented by simply transmitting all buffered (and
- * filtered) frames to the station. This is the easiest case. When
+ * filtered) frames to the station, and scheduling its TXQs again.
+ * This is the easiest case. When
  * the station sends a PS-Poll or a uAPSD trigger frame, mac80211
  * will inform the driver of this with the @allow_buffered_frames
  * callback; this callback is optional. mac80211 will then transmit
@@ -3820,8 +3826,9 @@ void ieee80211_purge_tx_queue(struct ieee80211_hw *hw,
  *
  * If the driver doesn't implement @allow_buffered_frames, the TIDs passed
  * to @release_buffered_frames also include those with frames on the
- * station's TXQs, and the driver should release these by dequeuing them
- * with ieee80211_tx_dequeue(). Otherwise, mac80211 releases the frames
+ * station's TXQs, and the driver must release these by dequeuing them
+ * with ieee80211_tx_dequeue() during that call, it can't dequeue them
+ * at any other time. Otherwise, mac80211 releases the frames
  * on the TXQs itself, in a separate service period.
  *
  * If the driver also implement GO mode, where absence periods may
@@ -4524,7 +4531,8 @@ struct ieee80211_prep_tx_info {
  *	The @tids parameter tells the driver which TIDs to release frames
  *	from, for PS-poll it will always have only a single bit set.
  *	If @allow_buffered_frames isn't implemented, frames for these TIDs
- *	may also be on the station's TXQs and should be released from there.
+ *	may also be on the station's TXQs, and can only be dequeued from
+ *	there during this call.
  *	In the case this is used for a PS-poll initiated release, the
  *	@num_frames parameter will always be 1 so code can be shared. In
  *	this case the driver must also set %IEEE80211_TX_STATUS_EOSP flag

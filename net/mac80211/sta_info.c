@@ -2054,6 +2054,8 @@ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta)
 		return;
 
 	clear_sta_flag(sta, WLAN_STA_SP);
+	/* ensure flag clearing is visible to scheduled TXQs */
+	smp_mb__after_atomic();
 
 	BUILD_BUG_ON(BITS_TO_LONGS(IEEE80211_NUM_TIDS) > 1);
 	sta->driver_buffered_tids = 0;
@@ -2543,6 +2545,10 @@ ieee80211_sta_ps_deliver_response(struct sta_info *sta,
 	} else {
 		int tid;
 
+		/* driver handles - allow it to release ... */
+		if (!ieee80211_sta_ps_from_txqs(sta))
+			WRITE_ONCE(sta->ps_release_tids, driver_release_tids);
+
 		/*
 		 * We need to release a frame that is buffered somewhere in the
 		 * driver ... it'll have to handle that.
@@ -2555,6 +2561,8 @@ ieee80211_sta_ps_deliver_response(struct sta_info *sta,
 		 */
 		drv_release_buffered_frames(local, sta, driver_release_tids,
 					    n_frames, reason, more_data);
+		/* ... until here it's not allowed to release any more */
+		WRITE_ONCE(sta->ps_release_tids, 0);
 
 		/*
 		 * Note that we don't recalculate the TIM bit here as it would

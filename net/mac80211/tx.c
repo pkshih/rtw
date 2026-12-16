@@ -3918,6 +3918,22 @@ static bool ieee80211_drop_unauth_port(struct ieee80211_tx_data *tx)
 	return true;
 }
 
+static bool ieee80211_txq_ps_tx_ok(const struct txq_info *txqi)
+{
+	struct sta_info *sta;
+
+	if (!txqi->txq.sta || txqi->txq.tid == IEEE80211_NUM_TIDS)
+		return true;
+
+	sta = container_of(txqi->txq.sta, struct sta_info, sta);
+
+	if (likely(!test_sta_flag(sta, WLAN_STA_PS_STA) &&
+		   !test_sta_flag(sta, WLAN_STA_PS_DRIVER)))
+		return true;
+
+	return READ_ONCE(sta->ps_release_tids) & BIT(txqi->txq.tid);
+}
+
 static struct sk_buff *__ieee80211_tx_dequeue(struct ieee80211_hw *hw,
 					      struct ieee80211_txq *txq,
 					      bool ps_release)
@@ -3945,6 +3961,9 @@ begin:
 	if (ps_release) {
 		q_stopped = false;
 	} else {
+		if (!ieee80211_txq_ps_tx_ok(txqi))
+			return NULL;
+
 		spin_lock_irqsave(&local->queue_stop_reason_lock, flags);
 		q_stopped = local->queue_stop_reasons[q];
 		spin_unlock_irqrestore(&local->queue_stop_reason_lock, flags);
@@ -4183,6 +4202,14 @@ struct ieee80211_txq *ieee80211_next_txq(struct ieee80211_hw *hw, u8 ac)
 	if (!txqi)
 		goto out;
 
+	if (!ieee80211_txq_ps_tx_ok(txqi)) {
+		/* reschedule on station wakeup */
+		list_del_init(&txqi->schedule_order);
+		if (txqi == head)
+			head = NULL;
+		goto begin;
+	}
+
 	if (txqi == head) {
 		if (!found_eligible_txq)
 			goto out;
@@ -4239,6 +4266,7 @@ void __ieee80211_schedule_txq(struct ieee80211_hw *hw,
 
 	has_queue = force ||
 		    (!test_bit(IEEE80211_TXQ_STOP, &txqi->flags) &&
+		     ieee80211_txq_ps_tx_ok(txqi) &&
 		     txq_has_queue(txq));
 	if (list_empty(&txqi->schedule_order) &&
 	    (has_queue || ieee80211_txq_keep_active(txqi))) {
@@ -4349,6 +4377,9 @@ bool ieee80211_txq_may_transmit(struct ieee80211_hw *hw,
 	spin_lock_bh(&local->active_txq_lock[ac]);
 
 	if (list_empty(&txqi->schedule_order))
+		goto out;
+
+	if (!ieee80211_txq_ps_tx_ok(txqi))
 		goto out;
 
 	if (!ieee80211_txq_schedule_airtime_check(local, ac))

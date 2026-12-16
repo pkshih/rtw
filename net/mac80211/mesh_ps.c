@@ -525,6 +525,7 @@ static void mps_frame_deliver(struct sta_info *sta, int n_frames)
 		 * exchange.
 		 */
 		info->flags |= IEEE80211_TX_CTL_NO_PS_BUFFER;
+		info->control.flags |= IEEE80211_TX_CTRL_PS_RESPONSE;
 
 		if (more_data || !skb_queue_is_last(&frames, skb))
 			hdr->frame_control |=
