@@ -533,6 +533,21 @@ static void ieee80211_do_stop(struct ieee80211_sub_if_data *sdata, bool going_do
 	if (cancel_scan)
 		ieee80211_scan_cancel(local);
 
+	/*
+	 * The interface leaves the driver below, and a stop from cfg80211
+	 * cannot reach the driver after that. End the scheduled scan here:
+	 * ask the driver to stop it, unless a stop was already requested
+	 * and failed, and end the scan whatever the driver returns.
+	 */
+	if (going_down &&
+	    rcu_access_pointer(local->sched_scan_sdata) == sdata) {
+		if (local->ops->sched_scan_stop &&
+		    rcu_access_pointer(local->sched_scan_req) &&
+		    (sdata->flags & IEEE80211_SDATA_IN_DRIVER))
+			drv_sched_scan_stop(local, sdata);
+		ieee80211_sched_scan_end(local);
+	}
+
 	ieee80211_roc_purge(local, sdata);
 
 	switch (sdata->vif.type) {
