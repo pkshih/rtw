@@ -1649,18 +1649,24 @@ void cfg80211_leave_locked(struct cfg80211_registered_device *rdev,
 	cfg80211_stop_radar_detection(wdev);
 	cfg80211_stop_background_radar_detection(wdev);
 
+	/*
+	 * A scheduled scan can run on a netdev of any type. Stop it when the
+	 * interface stops operating, except when only one MLD link leaves.
+	 */
+	if (link_id < 0 || !wdev->valid_links) {
+		list_for_each_entry_safe(pos, tmp, &rdev->sched_scan_req_list,
+					 list) {
+			if (dev == pos->dev)
+				cfg80211_stop_sched_scan_req(rdev, pos, false);
+		}
+	}
+
 	switch (wdev->iftype) {
 	case NL80211_IFTYPE_ADHOC:
 		cfg80211_leave_ibss(rdev, dev, true);
 		break;
 	case NL80211_IFTYPE_P2P_CLIENT:
 	case NL80211_IFTYPE_STATION:
-		list_for_each_entry_safe(pos, tmp, &rdev->sched_scan_req_list,
-					 list) {
-			if (dev == pos->dev)
-				cfg80211_stop_sched_scan_req(rdev, pos, false);
-		}
-
 #ifdef CONFIG_CFG80211_WEXT
 		kfree(wdev->wext.ie);
 		wdev->wext.ie = NULL;
