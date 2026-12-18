@@ -1912,8 +1912,19 @@ static int cfg80211_netdev_notifier_call(struct notifier_block *nb,
 
 		list_for_each_entry_safe(pos, tmp,
 					 &rdev->sched_scan_req_list, list) {
-			if (WARN_ON(pos->dev == wdev->netdev))
-				cfg80211_stop_sched_scan_req(rdev, pos, false);
+			u64 reqid = pos->reqid;
+
+			if (!WARN_ON(pos->dev == wdev->netdev))
+				continue;
+
+			/*
+			 * The request points to this netdev and cannot stay.
+			 * If the driver does not stop it, remove it anyway.
+			 * Look it up again by id: the driver may have removed
+			 * it during the failed stop.
+			 */
+			if (cfg80211_stop_sched_scan_req(rdev, pos, false))
+				__cfg80211_stop_sched_scan(rdev, reqid, true);
 		}
 
 		rdev->opencount--;
