@@ -7353,6 +7353,12 @@ static bool ieee80211_assoc_success(struct ieee80211_sub_if_data *sdata,
 	}
 
 	/* links might have changed due to rejected ones, set them again */
+	dormant_links &= valid_links;
+	if (valid_links && !(valid_links & ~dormant_links)) {
+		sdata_info(sdata,
+			   "Invalid advertised TTLM in association response\n");
+		goto out_err;
+	}
 	ieee80211_vif_set_links(sdata, valid_links, dormant_links);
 
 	rate_control_rate_init_all_links(sta);
