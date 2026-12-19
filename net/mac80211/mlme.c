@@ -7855,19 +7855,23 @@ static void ieee80211_ml_reconf_work(struct wiphy *wiphy,
 	struct ieee80211_sub_if_data *sdata =
 		container_of(work, struct ieee80211_sub_if_data,
 			     u.mgd.ml_reconf_work.work);
-	u16 new_valid_links, new_active_links, new_dormant_links;
+	u16 removed_links, new_valid_links, new_active_links, new_dormant_links;
 	int ret;
 
 	if (!sdata->u.mgd.removed_links)
 		return;
 
+	removed_links = sdata->vif.valid_links & sdata->u.mgd.removed_links;
 	sdata_info(sdata,
 		   "MLO Reconfiguration: work: valid=0x%x, removed=0x%x\n",
 		   sdata->vif.valid_links, sdata->u.mgd.removed_links);
 
-	new_valid_links = sdata->vif.valid_links & ~sdata->u.mgd.removed_links;
-	if (new_valid_links == sdata->vif.valid_links)
+	if (!removed_links) {
+		sdata->u.mgd.removed_links = 0;
 		return;
+	}
+
+	new_valid_links = sdata->vif.valid_links & ~removed_links;
 
 	if (!new_valid_links ||
 	    !(new_valid_links & ~sdata->vif.dormant_links)) {
@@ -7902,7 +7906,7 @@ static void ieee80211_ml_reconf_work(struct wiphy *wiphy,
 
 out:
 	if (!ret)
-		cfg80211_links_removed(sdata->dev, sdata->u.mgd.removed_links);
+		cfg80211_links_removed(sdata->dev, removed_links);
 	else
 		__ieee80211_disconnect(sdata);
 
@@ -12166,6 +12170,11 @@ int ieee80211_mgd_assoc_ml_reconf(struct ieee80211_sub_if_data *sdata,
 		ieee80211_vif_cfg_change_notify(sdata,
 						BSS_CHANGED_MLD_VALID_LINKS);
 		cfg80211_links_removed(sdata->dev, req->rem_links);
+
+		sdata->u.mgd.removed_links &= ~req->rem_links;
+		if (!sdata->u.mgd.removed_links)
+			wiphy_hrtimer_work_cancel(sdata->local->hw.wiphy,
+						  &sdata->u.mgd.ml_reconf_work);
 	}
 
 	sdata_info(sdata, "mlo: reconf: adding=0x%x, removed=0x%x\n",
