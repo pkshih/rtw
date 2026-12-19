@@ -803,8 +803,14 @@ ieee80211_ibss_process_chanswitch(struct ieee80211_sub_if_data *sdata,
 		cfg80211_chandef_create(&params.chandef, params.chandef.chan,
 					ch_type);
 		break;
+	case NL80211_CHAN_WIDTH_80:
+	case NL80211_CHAN_WIDTH_80P80:
+	case NL80211_CHAN_WIDTH_160:
+		sdata_info(sdata,
+			   "IBSS %pM channel switch not supported for width %d, disconnecting\n",
+			   ifibss->bssid, ifibss->chandef.width);
+		goto disconnect;
 	default:
-		/* should not happen, conn_flags should prevent VHT modes. */
 		WARN_ON(1);
 		goto disconnect;
 	}
