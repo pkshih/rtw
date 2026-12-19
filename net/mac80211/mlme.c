@@ -11629,7 +11629,7 @@ ieee80211_process_ml_reconf_resp(struct ieee80211_sub_if_data *sdata,
 		struct link_sta_info *link_sta;
 		u64 changed = 0;
 
-		if (!cbss)
+		if (!cbss || !(sdata->u.mgd.reconf.added_links & BIT(link_id)))
 			continue;
 
 		link = sdata_dereference(sdata->link[link_id], sdata);
