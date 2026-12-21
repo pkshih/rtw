@@ -10258,7 +10258,8 @@ static int ieee80211_prep_connection(struct ieee80211_sub_if_data *sdata,
 
 		if (ifmgd->auth_data &&
 		    (ifmgd->auth_data->algorithm == WLAN_AUTH_EPPKE ||
-		     ifmgd->auth_data->algorithm == WLAN_AUTH_IEEE8021X))
+		     ifmgd->auth_data->algorithm == WLAN_AUTH_IEEE8021X ||
+		     ifmgd->auth_data->epp_peer))
 			new_sta->sta.epp_peer = true;
 
 		new_sta->sta.mlo = mlo;
@@ -10599,6 +10600,7 @@ int ieee80211_mgd_auth(struct ieee80211_sub_if_data *sdata,
 				      req->supported_selectors_len);
 
 	auth_data->algorithm = auth_alg;
+	auth_data->epp_peer = req->epp_peer;
 
 	/* try to authenticate/probe */
 

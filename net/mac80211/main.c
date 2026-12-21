@@ -1630,13 +1630,16 @@ int ieee80211_register_hw(struct ieee80211_hw *hw)
 	}
 
 	/*
-	 * mac80211 supports EPPKE, if the driver supports (Re)Association
-	 * frame encryption
+	 * mac80211 supports EPPKE and EPP with FT authentication, if the
+	 * driver supports (Re)Association frame encryption
 	 */
 	if (wiphy_ext_feature_isset(local->hw.wiphy,
-				    NL80211_EXT_FEATURE_ASSOC_FRAME_ENCRYPTION))
+				    NL80211_EXT_FEATURE_ASSOC_FRAME_ENCRYPTION)) {
 		wiphy_ext_feature_set(local->hw.wiphy,
 				      NL80211_EXT_FEATURE_EPPKE);
+		wiphy_ext_feature_set(local->hw.wiphy,
+				      NL80211_EXT_FEATURE_FT_AUTH_EPP);
+	}
 
 	result = wiphy_register(local->hw.wiphy);
 	if (result < 0)
