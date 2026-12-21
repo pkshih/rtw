@@ -561,11 +561,13 @@ static void hwmp_preq_frame_process(struct ieee80211_sub_if_data *sdata,
 	struct mesh_path *mpath = NULL;
 	const u8 *target_addr, *orig_addr;
 	const u8 *da;
+	u8 rann_snd_addr[ETH_ALEN];
 	u8 target_flags, ttl, flags;
 	u32 orig_sn, target_sn, lifetime, target_metric = 0;
 	bool reply = false;
 	bool forward = true;
 	bool root_is_gate;
+	bool mpath_is_root = false;
 
 	/* Update target SN, if present */
 	target_addr = target[0].addr;
@@ -609,6 +611,10 @@ static void hwmp_preq_frame_process(struct ieee80211_sub_if_data *sdata,
 			}
 			if (root_is_gate)
 				mesh_path_add_gate(mpath);
+			if (mpath->is_root) {
+				mpath_is_root = true;
+				memcpy(rann_snd_addr, mpath->rann_snd_addr, ETH_ALEN);
+			}
 		}
 		rcu_read_unlock();
 	} else if (ifmsh->mshcfg.dot11MeshForwarding) {
@@ -626,6 +632,10 @@ static void hwmp_preq_frame_process(struct ieee80211_sub_if_data *sdata,
 				target_sn = mpath->sn;
 				/* Case E2 of sec 13.10.9.3 IEEE 802.11-2012*/
 				target_flags |= IEEE80211_PREQ_TO_FLAG;
+			}
+			if (mpath->is_root) {
+				mpath_is_root = true;
+				memcpy(rann_snd_addr, mpath->rann_snd_addr, ETH_ALEN);
 			}
 		}
 		rcu_read_unlock();
@@ -662,8 +672,7 @@ static void hwmp_preq_frame_process(struct ieee80211_sub_if_data *sdata,
 		--ttl;
 		preq_id = le32_to_cpu(preq_elem_top->preq_id);
 		hopcount = preq_elem_top->hopcount + 1;
-		da = (mpath && mpath->is_root) ?
-			mpath->rann_snd_addr : broadcast_addr;
+		da = mpath_is_root ? rann_snd_addr : broadcast_addr;
 
 		if (flags & IEEE80211_PREQ_PROACTIVE_PREP_FLAG) {
 			target_addr = target[0].addr;
