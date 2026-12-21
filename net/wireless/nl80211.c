@@ -13420,10 +13420,26 @@ static int nl80211_authenticate(struct sk_buff *skb, struct genl_info *info)
 		    auth_type != NL80211_AUTHTYPE_FILS_SK_PFS &&
 		    auth_type != NL80211_AUTHTYPE_FILS_PK &&
 		    auth_type != NL80211_AUTHTYPE_EPPKE &&
-		    auth_type != NL80211_AUTHTYPE_IEEE8021X)
+		    auth_type != NL80211_AUTHTYPE_IEEE8021X &&
+		    auth_type != NL80211_AUTHTYPE_FT)
 			return -EINVAL;
+		if (auth_type == NL80211_AUTHTYPE_FT &&
+		    !wiphy_ext_feature_isset(&rdev->wiphy,
+					     NL80211_EXT_FEATURE_FT_AUTH_EPP))
+			return -EOPNOTSUPP;
 		req.auth_data = nla_data(info->attrs[NL80211_ATTR_AUTH_DATA]);
 		req.auth_data_len = nla_len(info->attrs[NL80211_ATTR_AUTH_DATA]);
+	}
+
+	if (info->attrs[NL80211_ATTR_EPP_PEER]) {
+		if (auth_type != NL80211_AUTHTYPE_FT)
+			return -EINVAL;
+
+		if (!wiphy_ext_feature_isset(&rdev->wiphy,
+					     NL80211_EXT_FEATURE_FT_AUTH_EPP))
+			return -EOPNOTSUPP;
+
+		req.epp_peer = true;
 	}
 
 	local_state_change = !!info->attrs[NL80211_ATTR_LOCAL_STATE_CHANGE];

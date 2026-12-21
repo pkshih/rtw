@@ -2460,11 +2460,20 @@ enum nl80211_commands {
  *	excluding the Authentication algorithm number, i.e., starting at the
  *	Authentication transaction sequence number field. It is used with
  *	authentication algorithms that need special fields to be added into
- *	the frames (SAE and FILS). Currently, only the SAE cases use the
- *	initial two fields (Authentication transaction sequence number and
- *	Status code). However, those fields are included in the attribute data
- *	for all authentication algorithms to keep the attribute definition
- *	consistent.
+ *	the frames (SAE, FILS, EPPKE and IEEE 802.1X), and with FT to carry
+ *	elements that cannot be given in %NL80211_ATTR_IE (e.g., the PQC
+ *	Parameter element, which is an Extended Length element). Using it
+ *	with FT requires %NL80211_EXT_FEATURE_FT_AUTH_EPP. The elements given
+ *	in %NL80211_ATTR_IE are added after the content of this attribute, so
+ *	when used with FT, all the elements need to be given in this attribute
+ *	(in the order defined in the specification) and %NL80211_ATTR_IE
+ *	should not be used.
+ *	The Authentication transaction sequence number and Status code fields
+ *	are always present. The values given by user space are used only for
+ *	SAE, EPPKE and IEEE 802.1X. For the other algorithms these values are
+ *	ignored and the corresponding octets are set by the kernel (which uses
+ *	fixed values for the transaction sequence number and status code as
+ *	defined in the specification).
  *
  * @NL80211_ATTR_VHT_CAPABILITY: VHT Capability information element (from
  *	association request when used with NL80211_CMD_NEW_STATION)
@@ -3201,7 +3210,10 @@ enum nl80211_commands {
  *	the 1 MHz primary subchannel within that 2 MHz primary.
  *
  * @NL80211_ATTR_EPP_PEER: A flag attribute to indicate if the peer is an EPP
- *	STA. Used with %NL80211_CMD_NEW_STA and %NL80211_CMD_ADD_LINK_STA
+ *	STA. Used with %NL80211_CMD_NEW_STA and %NL80211_CMD_ADD_LINK_STA. Also
+ *	used with %NL80211_CMD_AUTHENTICATE for FT authentication to indicate
+ *	that the following reassociation is encrypted. This requires
+ *	%NL80211_EXT_FEATURE_FT_AUTH_EPP.
  *
  * @NL80211_ATTR_UHR_CAPABILITY: UHR Capability information element (from
  *	association request when used with NL80211_CMD_NEW_STATION). Can be set
@@ -7289,6 +7301,11 @@ enum nl80211_feature_flags {
  * @NL80211_EXT_FEATURE_UPDATE_BEACON: Driver supports
  *	%NL80211_CMD_UPDATE_BEACON.
  *
+ * @NL80211_EXT_FEATURE_FT_AUTH_EPP: Driver supports %NL80211_ATTR_AUTH_DATA
+ *	and %NL80211_ATTR_EPP_PEER with %NL80211_CMD_AUTHENTICATE for FT
+ *	authentication (%NL80211_AUTHTYPE_FT) in non-AP STA mode. Requires
+ *	%NL80211_EXT_FEATURE_ASSOC_FRAME_ENCRYPTION to also be set.
+ *
  * @NUM_NL80211_EXT_FEATURES: number of extended features.
  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
  */
@@ -7373,6 +7390,7 @@ enum nl80211_ext_feature_index {
 	NL80211_EXT_FEATURE_PROBE_AP,
 	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
 	NL80211_EXT_FEATURE_UPDATE_BEACON,
+	NL80211_EXT_FEATURE_FT_AUTH_EPP,
 
 	/* add new features before the definition below */
 	NUM_NL80211_EXT_FEATURES,

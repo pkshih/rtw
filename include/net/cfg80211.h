@@ -3347,6 +3347,8 @@ static inline const u8 *ieee80211_bss_get_ie(struct cfg80211_bss *bss, u8 id)
  *	given an MLD address) by the driver
  * @ap_mld_addr: AP MLD address in case of authentication request with
  *	an AP MLD, valid iff @link_id >= 0
+ * @epp_peer: the AP is an EPP peer and the (re)association following the
+ *	FT authentication is encrypted
  */
 struct cfg80211_auth_request {
 	struct cfg80211_bss *bss;
@@ -3362,6 +3364,7 @@ struct cfg80211_auth_request {
 	size_t auth_data_len;
 	s8 link_id;
 	const u8 *ap_mld_addr;
+	bool epp_peer;
 };
 
 /**
