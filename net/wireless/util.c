@@ -1059,7 +1059,8 @@ void ieee80211_amsdu_to_8023s(struct sk_buff *skb, struct sk_buff_head *list,
 		}
 
 		/* reuse skb for the last subframe */
-		if (!skb_is_nonlinear(skb) && !reuse_frag && last) {
+		if (!skb_is_nonlinear(skb) && !reuse_frag && last &&
+		    skb_headroom(skb) + offset <= SKB_MAX_RX_HEADROOM) {
 			skb_pull(skb, offset);
 			frame = skb;
 			reuse_skb = true;
