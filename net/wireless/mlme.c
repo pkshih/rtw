@@ -1274,6 +1274,7 @@ void __cfg80211_radar_event(struct wiphy *wiphy,
 	cfg80211_set_dfs_state(wiphy, chandef, NL80211_DFS_UNAVAILABLE);
 
 	if (offchan) {
+		rdev->background_radar_hit = true;
 		cancel_delayed_work(&rdev->background_cac_done_wk);
 		queue_work(cfg80211_wq, &rdev->background_cac_abort_wk);
 	}
@@ -1359,7 +1360,8 @@ __cfg80211_background_cac_event(struct cfg80211_registered_device *rdev,
 		break;
 	case NL80211_RADAR_CAC_ABORTED:
 		cfg80211_set_cac_state(wiphy, chandef, false);
-		if (!cancel_delayed_work(&rdev->background_cac_done_wk))
+		cancel_delayed_work(&rdev->background_cac_done_wk);
+		if (rdev->background_radar_hit)
 			return;
 		break;
 	case NL80211_RADAR_CAC_STARTED:
@@ -1382,6 +1384,13 @@ void cfg80211_background_cac_done_wk(struct work_struct *work)
 			    background_cac_done_wk);
 
 	guard(wiphy)(&rdev->wiphy);
+
+	/* The CAC can end in another way while this work waits for the mutex.
+	 * The abort work runs after this one.
+	 */
+	if (!rdev->background_radar_wdev ||
+	    work_pending(&rdev->background_cac_abort_wk))
+		return;
 
 	rdev_set_radar_background(rdev, NULL);
 
@@ -1448,6 +1457,7 @@ cfg80211_start_background_radar_detection(struct cfg80211_registered_device *rde
 
 	rdev->background_radar_chandef = *chandef;
 	rdev->background_radar_wdev = wdev; /* Get offchain ownership */
+	rdev->background_radar_hit = false;
 
 	__cfg80211_background_cac_event(rdev, wdev, chandef,
 					NL80211_RADAR_CAC_STARTED);

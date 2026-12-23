@@ -112,6 +112,8 @@ struct cfg80211_registered_device {
 	struct cfg80211_chan_def background_radar_chandef;
 	struct delayed_work background_cac_done_wk;
 	struct work_struct background_cac_abort_wk;
+	/* radar ended the CAC, userspace has been told */
+	bool background_radar_hit;
 
 	/* netlink port which started critical protocol (0 means not started) */
 	u32 crit_proto_nlportid;
