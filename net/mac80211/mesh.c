@@ -789,7 +789,7 @@ bool ieee80211_mesh_xmit_fast(struct ieee80211_sub_if_data *sdata,
 		return false;
 
 	sta = rcu_dereference(entry->mpath->next_hop);
-	if (!sta)
+	if (!sta || !sta->uploaded)
 		return false;
 
 	tid = skb->priority & IEEE80211_QOS_CTL_TAG1D_MASK;
