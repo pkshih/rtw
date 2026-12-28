@@ -1766,10 +1766,11 @@ static void mac80211_hwsim_tx_frame_nl(struct ieee80211_hw *hw,
 			goto err_free_txskb;
 	}
 
-	/* Enqueue the packet */
-	skb_queue_tail(&data->pending, my_skb);
 	data->tx_pkts++;
 	data->tx_bytes += my_skb->len;
+
+	/* Enqueue the packet */
+	skb_queue_tail(&data->pending, my_skb);
 	return;
 
 nla_put_failure:
