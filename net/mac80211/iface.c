@@ -1464,6 +1464,11 @@ int ieee80211_do_open(struct wireless_dev *wdev, bool coming_up)
 		       sizeof(sdata->vif.hw_queue));
 		sdata->vif.bss_conf.chanreq = master->vif.bss_conf.chanreq;
 
+		if (master->flags & IEEE80211_SDATA_DONT_BRIDGE_PACKETS)
+			sdata->flags |= IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
+		else
+			sdata->flags &= ~IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
+
 		res = ieee80211_apvlan_link_setup(sdata, master->vif.valid_links);
 		if (res)
 			goto err_stop;

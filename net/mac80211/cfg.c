@@ -3682,10 +3682,20 @@ static int ieee80211_change_bss(struct wiphy *wiphy,
 	}
 
 	if (params->ap_isolate >= 0) {
+		struct ieee80211_sub_if_data *vlan;
+
 		if (params->ap_isolate)
 			sdata->flags |= IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
 		else
 			sdata->flags &= ~IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
+
+		list_for_each_entry(vlan, &sdata->u.ap.vlans, u.vlan.list) {
+			if (params->ap_isolate)
+				vlan->flags |= IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
+			else
+				vlan->flags &= ~IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
+		}
+
 		ieee80211_check_fast_rx_iface(sdata);
 	}
 
