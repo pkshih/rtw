@@ -958,8 +958,15 @@ void rate_control_get_rate(struct ieee80211_sub_if_data *sdata,
 		rate_control_send_low(NULL, txrc);
 	}
 
-	if (ieee80211_hw_check(&sdata->local->hw, SUPPORTS_RC_TABLE))
+	if (ieee80211_hw_check(&sdata->local->hw, SUPPORTS_RC_TABLE)) {
+		/* the table is masked, a probe rate in the frame is not */
+		if (info->control.rates[0].idx >= 0 &&
+		    ieee80211_is_tx_data(txrc->skb))
+			rate_control_apply_mask(sdata, ista, txrc->sband,
+						info->control.rates,
+						ARRAY_SIZE(info->control.rates));
 		return;
+	}
 
 	ieee80211_get_tx_rates(&sdata->vif, ista, txrc->skb,
 			       info->control.rates,
